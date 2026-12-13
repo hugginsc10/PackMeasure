@@ -293,11 +293,9 @@ struct GravityAlignedBoundingBoxEstimator: Sendable {
             return true
         }
 
-        // A floor joined to two room walls can make every vertical slice look
-        // equally large, bypassing the footprint comparison above. Unlike a
-        // closed box, that raised L-shaped corner has dense support at only one
-        // end of both horizontal axes. Require a floor-sized base so a partial
-        // but otherwise valid object view is not rejected for one hidden face.
+        // A floor joined to two walls can span the whole footprint at every
+        // height. Its one-sided boundary support also occurs on an opaque box
+        // when the two far faces are occluded. Check which end is filled in.
         let baseMatchesBody = baseLength >= bodyLength * 0.80
             && baseWidth >= bodyWidth * 0.80
         guard baseMatchesBody else {
@@ -306,7 +304,50 @@ struct GravityAlignedBoundingBoxEstimator: Sendable {
 
         let firstBoundaryBalance = opposingBoundaryBalance(bodyFirst)
         let secondBoundaryBalance = opposingBoundaryBalance(bodySecond)
-        return firstBoundaryBalance < 0.15 && secondBoundaryBalance < 0.15
+        guard firstBoundaryBalance < 0.15, secondBoundaryBalance < 0.15 else {
+            return false
+        }
+        return !hasVisibleTop(
+            in: projections,
+            bottom: minimumY,
+            top: maximumY,
+            band: baseThickness
+        )
+    }
+
+    /// Side walls contribute points near the top edge, but cannot fill the
+    /// middle of the lid. Require support across all four interior quadrants
+    /// and reject a similarly filled floor even if a raised patch is present.
+    private func hasVisibleTop(
+        in projections: Projections,
+        bottom: Double,
+        top: Double,
+        band: Double
+    ) -> Bool {
+        let first = AxisBounds(values: projections.first)
+        let second = AxisBounds(values: projections.second)
+        var topSupport = [Int](repeating: 0, count: 4)
+        var floorSupport = 0
+        for index in projections.vertical.indices {
+            let x = projections.first[index] - first.midpoint
+            let z = projections.second[index] - second.midpoint
+            guard abs(x) < first.span * 0.30, abs(z) < second.span * 0.30 else {
+                continue
+            }
+            let y = projections.vertical[index]
+            if y >= top - band {
+                let quadrant = (x >= 0 ? 1 : 0) + (z >= 0 ? 2 : 0)
+                topSupport[quadrant] += 1
+            }
+            if y <= bottom + band {
+                floorSupport += 1
+            }
+        }
+        // At least 1% of the cloud in the central 60% × 60% of the lid,
+        // spread over the four quarters. A handful of hits cannot clear a wall.
+        let requiredPerQuadrant = max(4, (projections.vertical.count + 399) / 400)
+        return topSupport.allSatisfy { $0 >= requiredPerQuadrant }
+            && floorSupport < requiredPerQuadrant
     }
 
     private func centralSpan(_ values: [Double]) -> Double {
