@@ -72,9 +72,8 @@ private struct InteriorLibraryRow: View {
     let units: MeasurementUnits
 
     private var spanSummary: String? {
-        let snapshot = record.geometrySnapshot
-        guard let along = snapshot.alongFirstEdgeMM, let across = snapshot.acrossFirstEdgeMM else { return nil }
-        return "\(units.preciseLength(millimeters: along)) × \(units.preciseLength(millimeters: across)) · \(units.preciseLength(millimeters: record.heightMM))"
+        guard let spans = record.geometrySnapshot.firstEdgeSpans() else { return nil }
+        return "\(units.preciseLength(millimeters: spans.alongMM)) × \(units.preciseLength(millimeters: spans.acrossMM)) · \(units.preciseLength(millimeters: record.heightMM))"
     }
 
     var body: some View {
@@ -257,15 +256,13 @@ struct InteriorReviewView: View {
                         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(MeasureStyle.line, lineWidth: 1))
                     Text("Gray: current boundary · Orange: first edge (1 -> 2) · Teal: insert footprint")
                         .font(.caption).foregroundStyle(.secondary)
-                    if let outer = record.contours.first,
-                       let minX = outer.map(\.x).min(), let maxX = outer.map(\.x).max(),
-                       let minY = outer.map(\.y).min(), let maxY = outer.map(\.y).max() {
-                        LabeledContent("Overall span along first edge", value: preferences.units.preciseLength(millimeters: maxX - minX))
+                    if let spans = record.geometrySnapshot.firstEdgeSpans() {
+                        LabeledContent("Overall span along first edge", value: preferences.units.preciseLength(millimeters: spans.alongMM))
                             .monospacedDigit()
-                        LabeledContent("Overall span across first edge", value: preferences.units.preciseLength(millimeters: maxY - minY))
+                        LabeledContent("Overall span across first edge", value: preferences.units.preciseLength(millimeters: spans.acrossMM))
                             .monospacedDigit()
                     }
-                    Text("Overall spans are bounding dimensions; an irregular insert must follow the outline.")
+                    Text("Spans cover the whole outline along and perpendicular to the orange edge. Check narrow sections separately.")
                         .font(.caption).foregroundStyle(.secondary)
                     if let spread = record.capturedBoundaryAgreement?.compactMap(\.spreadMM).max() {
                         LabeledContent("Captured boundary variation", value: preferences.units.preciseLength(millimeters: spread))
@@ -297,13 +294,11 @@ struct InteriorReviewView: View {
                     Text("Side clearance is applied at every wall and around obstacles. A rectangular insert loses twice this amount per horizontal dimension. Top clearance is subtracted once from usable height.")
                         .font(.caption).foregroundStyle(.secondary)
                     if case .success(let insetLoops) = output {
-                        if let outer = insetLoops.first,
-                           let minX = outer.map(\.x).min(), let maxX = outer.map(\.x).max(),
-                           let minY = outer.map(\.y).min(), let maxY = outer.map(\.y).max() {
-                            LabeledContent("Insert span along first edge", value: preferences.units.preciseLength(millimeters: maxX - minX))
+                        if let outer = insetLoops.first, let spans = record.geometrySnapshot.firstEdgeSpans(of: outer) {
+                            LabeledContent("Insert span along first edge", value: preferences.units.preciseLength(millimeters: spans.alongMM))
                                 .monospacedDigit()
                                 .accessibilityIdentifier("interior-insert-span-along")
-                            LabeledContent("Insert span across first edge", value: preferences.units.preciseLength(millimeters: maxY - minY))
+                            LabeledContent("Insert span across first edge", value: preferences.units.preciseLength(millimeters: spans.acrossMM))
                                 .monospacedDigit()
                                 .accessibilityIdentifier("interior-insert-span-across")
                         }
@@ -318,7 +313,7 @@ struct InteriorReviewView: View {
                     Toggle("Edit in millimeters", isOn: $millimeterCorrections)
                         .disabled(editing != nil)
                         .accessibilityIdentifier("interior-correction-millimeters")
-                    Text("Coordinates are in \(unit.title.lowercased()), relative to point 1. The first edge defines the horizontal axis. Use physical measurements to correct points before exporting.")
+                    Text("Coordinates use the original X and Y axes in \(unit.title.lowercased()). Moving point 1 or 2 can turn the orange edge without rotating the axes or the SVG.")
                         .font(.caption).foregroundStyle(.secondary)
                     ForEach(record.contours.indices, id: \.self) { loopIndex in
                         DisclosureGroup(loopIndex == 0 ? "Inside perimeter" : "Obstacle \(loopIndex)") {

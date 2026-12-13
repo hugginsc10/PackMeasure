@@ -66,12 +66,14 @@ struct InteriorVerificationCard: View {
                      : "This older save may contain earlier corrections. Its saved geometry is preserved as the baseline.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            dimensionRow("Along first edge", original: original.alongFirstEdgeMM,
-                         current: record.geometrySnapshot.alongFirstEdgeMM,
+            let baselineSpans = original.firstEdgeSpans()
+            let currentSpans = record.geometrySnapshot.firstEdgeSpans()
+            dimensionRow("Along first edge", original: baselineSpans?.alongMM,
+                         current: currentSpans?.alongMM,
                          measured: record.verification?.alongFirstEdgeMM,
                          identifier: "verification-along-reference")
-            dimensionRow("Across first edge", original: original.acrossFirstEdgeMM,
-                         current: record.geometrySnapshot.acrossFirstEdgeMM,
+            dimensionRow("Across first edge", original: baselineSpans?.acrossMM,
+                         current: currentSpans?.acrossMM,
                          measured: record.verification?.acrossFirstEdgeMM,
                          identifier: "verification-across-reference")
             dimensionRow("Usable height", original: original.heightMM,
@@ -88,7 +90,7 @@ struct InteriorVerificationCard: View {
                         .accessibilityIdentifier("verification-insert-height-reference")
                 }
             }
-            Text("Spans are bounding dimensions in the first-edge frame, not the narrowest opening or clearance at insert height. Measured values are notes; they do not reshape the outline or change clearance.")
+            Text("Baseline and current spans each follow their own first edge. If that edge turns, recheck your physical measurements. Measured values leave the outline and clearance unchanged.")
                 .font(.caption).foregroundStyle(.secondary)
             Button {
                 editingMeasurements = true
@@ -290,7 +292,7 @@ private struct InteriorVerificationEditor: View {
                             .accessibilityIdentifier("verification-source")
                         DatePicker("Measured on", selection: $measuredAt, displayedComponents: .date)
                             .accessibilityIdentifier("verification-measured-date")
-                        Text("Measure the overall spans in the scan’s first-edge frame. Also check narrow sections, obstacles and closed-drawer space before printing.")
+                        Text("Measure the full outline along and perpendicular to the current orange edge. Also check narrow sections, obstacles and closed-drawer space before printing.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Section("Intended insert · optional") {

@@ -9,16 +9,33 @@ struct InteriorGeometrySnapshot: Codable, Equatable, Sendable {
     let topClearanceMM: Double
     let footprintModel: InteriorFootprintModel?
 
-    /// Spans use the same coordinate frame as the existing review and SVG.
-    var alongFirstEdgeMM: Double? { span(\.x) }
-    var acrossFirstEdgeMM: Double? { span(\.y) }
+    var alongFirstEdgeMM: Double? { firstEdgeSpans()?.alongMM }
+    var acrossFirstEdgeMM: Double? { firstEdgeSpans()?.acrossMM }
 
-    private func span(_ axis: KeyPath<InteriorPoint, Double>) -> Double? {
-        guard let outer = contours.first, !outer.isEmpty else { return nil }
-        let values = outer.map { $0[keyPath: axis] }
-        guard values.allSatisfy(\.isFinite), let low = values.min(), let high = values.max() else { return nil }
-        let result = high - low
-        return result.isFinite ? result : nil
+    /// Edits can turn the highlighted edge without rotating the stored coordinates.
+    /// Use that same edge for the insert, whose winding may have been reversed.
+    func firstEdgeSpans(of outline: [InteriorPoint]? = nil) -> (alongMM: Double, acrossMM: Double)? {
+        guard let outer = contours.first, outer.count >= 3 else { return nil }
+        let edge = outer[1] - outer[0]
+        let length = edge.length
+        guard length.isFinite, length >= 1 else { return nil } // Same 1 mm minimum as outline validation.
+        let axis = edge * (1 / length)
+        let points = outline ?? outer
+        guard points.count >= 3 else { return nil }
+
+        func span(on direction: InteriorPoint) -> Double? {
+            let projections = points.map { point in
+                let delta = point - outer[0]
+                return delta.x * direction.x + delta.y * direction.y
+            }
+            guard projections.allSatisfy(\.isFinite),
+                  let low = projections.min(), let high = projections.max() else { return nil }
+            let result = high - low
+            return result.isFinite ? result : nil
+        }
+        guard let along = span(on: axis),
+              let across = span(on: InteriorPoint(x: -axis.y, y: axis.x)) else { return nil }
+        return (along, across)
     }
 
     private enum CodingKeys: String, CodingKey {
