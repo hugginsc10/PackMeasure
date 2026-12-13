@@ -110,6 +110,29 @@ struct ScannerCapturePolicyTests {
     }
 
     @Test
+    func frozenReviewResumesTheLiveViewBeforeAskingForCameraMovement() throws {
+        let reasons: [MeasurementAdditionalAngleReason] = [
+            .firstAngleCaptured, .thirdAngleRequired, .dimensionsDisagree,
+            .viewpointTooSimilar, .elevationTooSimilar,
+        ]
+        for reason in reasons {
+            let copy = ScannerGuidanceCopy.additionalAngleMessage(
+                for: reason, acceptedAngleCount: reason == .firstAngleCaptured ? 1 : 2
+            )
+            let button = try #require(copy.range(of: ScannerActionCopy.compareAnotherAngle))
+            let liveView = try #require(copy.range(of: "live view"))
+            let move = try #require(copy.range(of: "Move slowly"))
+            #expect(button.upperBound <= liveView.lowerBound)
+            #expect(liveView.upperBound <= move.lowerBound)
+            #expect(copy.contains("in view"))
+        }
+        let mismatch = TargetSeriesOwnershipFailure.selectionOutsideReference.actionMessage
+        #expect(mismatch.contains("position"))
+        #expect(mismatch.localizedCaseInsensitiveContains(ScannerActionCopy.retakeFirstAngle))
+        #expect(!mismatch.contains("different item"))
+    }
+
+    @Test
     func liveCameraGuidanceMatchesTheNextAngle() {
         let secondAngle = ScannerGuidanceCopy.additionalAnglePreview(
             acceptedAngleCount: 1
@@ -840,6 +863,7 @@ struct ScannerCapturePolicyTests {
         )
         #expect(state.measurementProgress == .inconsistent(.dimensionsInconsistent))
         #expect(state.capturedEstimates.count == 3)
+        #expect(state.replaceablePhotoSeriesID == nil)
         let previousSeriesID = state.measurementSeriesID
 
         state.prepareForAiming()
