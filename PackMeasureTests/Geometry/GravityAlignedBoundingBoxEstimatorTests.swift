@@ -264,6 +264,10 @@ final class GravityAlignedBoundingBoxEstimatorTests: XCTestCase {
             points: box + leakedFloor + backgroundWall
         )
 
+        // Later views must compare against the recovered carton, excluding
+        // the wall and distant parts of the skirt removed during recovery.
+        XCTAssertEqual(estimate.surfaceSamples.count, 256)
+        XCTAssertTrue(estimate.surfaceSamples.allSatisfy { hypot($0.x, $0.z) < 0.45 })
         assertDimensions(
             estimate.dimensions,
             Double(boxLength),

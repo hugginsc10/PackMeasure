@@ -323,17 +323,20 @@ struct MeasurementCaptureEvidence: Equatable, Sendable {
     /// evidence used by higher-level policies may omit bounds rather than
     /// inventing target authority it did not observe.
     let targetLockBounds: TargetLockBounds?
+    let surfaceSamples: [SIMD3<Float>]
 
     init(
         estimate: MeasurementEstimate,
         pointCloudConfidence: ScanConfidence,
         geometryCenter: SIMD3<Float>,
-        targetLockBounds: TargetLockBounds? = nil
+        targetLockBounds: TargetLockBounds? = nil,
+        surfaceSamples: [SIMD3<Float>] = []
     ) {
         self.estimate = estimate
         self.pointCloudConfidence = pointCloudConfidence
         self.geometryCenter = geometryCenter
         self.targetLockBounds = targetLockBounds
+        self.surfaceSamples = surfaceSamples
     }
 }
 
@@ -494,6 +497,7 @@ enum MeasurementAdditionalAngleReason: Equatable, Sendable {
     case thirdAngleRequired
     case elevationTooSimilar
     case dimensionsDisagree
+    case unclearShape
 }
 
 enum MeasurementConsensusFailure: Equatable, Sendable {
@@ -521,6 +525,8 @@ enum MultiAngleMeasurementProgress: Equatable, Sendable {
             "elevation_too_similar,accepted_count=\(count)"
         case .needsAnotherAngle(.dimensionsDisagree, let count):
             "dimensions_disagree,accepted_count=\(count)"
+        case .needsAnotherAngle(.unclearShape, let count):
+            "unclear_shape,accepted_count=\(count)"
         case .accepted(let estimate):
             "accepted,agreement_count=\(estimate.comparisonAgreementCount ?? 0),angle_count=\(estimate.comparisonAngleCount ?? 0)"
         case .inconsistent(.dimensionsInconsistent):
@@ -535,6 +541,56 @@ struct MultiAngleMeasurementConsensusPolicy: Equatable, Sendable {
     var maximumAxisDifferenceMeters = 0.0381
     var maximumRelativeAxisDifference = 0.15
     var maximumVolumeRatio = 1.20
+
+    /// A minimum-area fit can run along the diagonal between two visible
+    /// sides. Check the new fit before keeping it, then require at least one
+    /// measured placement to explain the returns from every view. An
+    /// occluded side contributes no samples and need not be reconstructed.
+    func supportsSharedPlacement(
+        _ candidate: MeasurementCaptureEvidence,
+        with retained: [MeasurementAngleCapture],
+        subject: TargetLockSubject
+    ) -> Bool {
+        let observations = retained.map(\.evidence) + [candidate]
+        // Preserve dimension-only comparisons when no surfaces are available.
+        // Once any view provides samples, require them from every view.
+        if observations.allSatisfy({ $0.surfaceSamples.isEmpty }) { return true }
+        guard let bounds = candidate.targetLockBounds,
+              explains(candidate.surfaceSamples, in: bounds, subject: subject) else {
+            return false
+        }
+        if retained.isEmpty { return true }
+        return observations.contains { proposal in
+            guard let placement = proposal.targetLockBounds else { return false }
+            return observations.allSatisfy {
+                explains($0.surfaceSamples, in: placement, subject: subject)
+            }
+        }
+    }
+
+    private func explains(
+        _ samples: [SIMD3<Float>],
+        in bounds: TargetLockBounds,
+        subject: TargetLockSubject
+    ) -> Bool {
+        guard !samples.isEmpty, bounds.hasValidEvidence else { return false }
+        let tolerance = Float(maximumAxisDifferenceMeters)
+        var contained = 0
+        var onSurface = 0
+        for point in samples {
+            // The largest signed distance to any face is negative inside.
+            // Local coordinates handle equivalent yaw and swapped axes.
+            let local = bounds.localCoordinates(of: point)
+            let distance = simd_reduce_max(simd_abs(local) - bounds.halfExtents)
+            if distance <= tolerance { contained += 1 }
+            if abs(distance) <= tolerance { onSurface += 1 }
+        }
+        // Allow sparse outliers and use the same noise allowance as the
+        // dimensional comparison. Only boxes must also have a majority of
+        // returns near their faces. Irregular objects can fill less space.
+        return contained * 10 >= samples.count * 9
+            && (subject == .generalItem || onSurface * 2 > samples.count)
+    }
 
     func measurementsAgree(
         _ first: MeasurementCaptureEvidence,
@@ -621,7 +677,7 @@ struct MultiAngleMeasurementConsensusPolicy: Equatable, Sendable {
 }
 
 /// A small value-only state machine owned by the scanner sheet. It never keeps
-/// ARFrame, pixel buffers, sessions, or point clouds alive between photos.
+/// ARFrame, pixel buffers, sessions, or full point clouds alive between photos.
 struct MultiAngleMeasurementWorkflow: Equatable, Sendable {
     private(set) var captures: [MeasurementAngleCapture] = []
     private(set) var progress = MultiAngleMeasurementProgress.awaitingFirstAngle
@@ -630,7 +686,10 @@ struct MultiAngleMeasurementWorkflow: Equatable, Sendable {
     var consensusPolicy = MultiAngleMeasurementConsensusPolicy()
 
     @discardableResult
-    mutating func record(_ capture: MeasurementAngleCapture) -> MultiAngleMeasurementProgress {
+    mutating func record(
+        _ capture: MeasurementAngleCapture,
+        subject: TargetLockSubject = .box
+    ) -> MultiAngleMeasurementProgress {
         guard capture.evidence.estimate.hasValidDimensions,
               capture.evidence.geometryCenter.allFinite,
               capture.viewpoint.hasValidEvidence else {
@@ -639,7 +698,7 @@ struct MultiAngleMeasurementWorkflow: Equatable, Sendable {
         }
         guard case .accepted = progress else {
             if case .inconsistent = progress { return progress }
-            return recordUnresolved(capture)
+            return recordUnresolved(capture, subject: subject)
         }
         return progress
     }
@@ -650,7 +709,8 @@ struct MultiAngleMeasurementWorkflow: Equatable, Sendable {
     }
 
     private mutating func recordUnresolved(
-        _ capture: MeasurementAngleCapture
+        _ capture: MeasurementAngleCapture,
+        subject: TargetLockSubject
     ) -> MultiAngleMeasurementProgress {
         // Baseline and heading must both differ from at least one saved
         // viewpoint. A height change alone cannot establish an independent pair.
@@ -678,6 +738,15 @@ struct MultiAngleMeasurementWorkflow: Equatable, Sendable {
                 reason: .elevationTooSimilar,
                 acceptedCount: captures.count
             )
+            return progress
+        }
+
+        guard consensusPolicy.supportsSharedPlacement(
+            capture.evidence,
+            with: captures,
+            subject: subject
+        ) else {
+            progress = .needsAnotherAngle(reason: .unclearShape, acceptedCount: captures.count)
             return progress
         }
 
@@ -899,7 +968,8 @@ enum MeasurementEstimator {
                         Float(geometry.dimensions.widthMeters / 2)
                     ),
                     yawRadians: geometry.yawRadians
-                )
+                ),
+                surfaceSamples: geometry.surfaceSamples
             )
         )
     }
