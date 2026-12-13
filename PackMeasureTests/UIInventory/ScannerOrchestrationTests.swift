@@ -28,13 +28,75 @@ struct ScannerOrchestrationTests {
                                       seriesID: state.measurementSeriesID + 1)
         #expect(state.captureDiagnostics.isEmpty)
         for attempt in 0..<15 {
+            state.captureRequestID = attempt
             state.recordCaptureDiagnostic("attempt \(attempt)", requestID: state.captureRequestID,
                                           seriesID: state.measurementSeriesID)
         }
         #expect(state.captureDiagnostics.count == 12)
-        #expect(state.captureDiagnostics.first == "attempt 3")
-        #expect(state.captureDiagnostics.last == "attempt 14")
+        #expect(state.captureDiagnostics.first?.frame == "attempt 3")
+        #expect(state.captureDiagnostics.last?.frame == "attempt 14")
         #expect(state.captureDiagnosticsReport.contains("success does not imply multi-angle acceptance"))
+    }
+
+    @Test @MainActor
+    func diagnosticsPairBothCallbackOrdersAndKeepExtractionFailuresSeparate() throws {
+        let state = try acceptedFirstAngleState(center: .zero)
+        let series = state.measurementSeriesID
+        let first = state.captureRequestID
+        // The first admission callback ran before the frame report.
+        state.recordCaptureDiagnostic("series=\(series) request=\(first)\nframe_result=success",
+                                      requestID: first, seriesID: series)
+        #expect(state.captureDiagnostics.count == 1)
+        #expect(state.captureDiagnostics[0].report.contains("frame_result=success\npost_extraction=retained"))
+
+        state.captureRequestID += 1
+        state.recordCaptureDiagnostic("frame_result=failure photo_failure=F09",
+                                      requestID: state.captureRequestID, seriesID: series)
+        #expect(state.captureDiagnostics.count == 2)
+        #expect(state.captureDiagnostics.last?.decision == nil)
+        state.recordCaptureDiagnostic("stale", requestID: first, seriesID: series)
+        #expect(!state.captureDiagnosticsReport.contains("stale"))
+
+        for (index, position) in [SIMD3<Float>(0, 0, 2), [2, 0, 0], [0, 0.3, -2]].enumerated() {
+            state.prepareForAiming()
+            #expect(state.previewBecameReady())
+            _ = try #require(state.selectAutomaticTarget(
+                rawCameraNormalizedPoint: [0.5, 0.5], selectionSurface: selectionSurface(worldPoint: .zero)
+            ))
+            let authority = try #require(state.beginAutomaticCapture())
+            let request = authority.captureRequestID
+            state.recordCaptureDiagnostic("series=\(series) request=\(request)\nframe_result=success",
+                                          requestID: request, seriesID: series)
+            _ = try #require(state.receiveAutomaticMeasurement(
+                automaticCapture(center: .zero, viewpointPosition: position,
+                                 horizontalForward: [-position.x, -position.z]), authority: authority
+            ))
+            let attempt = try #require(state.captureDiagnostics.last)
+            #expect(attempt.requestID == request && attempt.seriesID == series)
+            #expect(attempt.report.contains("frame_result=success\npost_extraction="))
+            let expected = ["retake reason=viewpoint_too_similar", "retained reason=third_angle_required",
+                            "accepted reason=accepted"]
+            #expect(attempt.report.contains(expected[index]))
+        }
+        #expect(state.captureDiagnostics.count == 5)
+        #expect(state.captureDiagnosticsReport.contains("consensus_lwh_mm=1000x800x1000"))
+        let beforeRestart = state.captureDiagnosticsReport
+        state.resetMeasurementSeries()
+        state.recordCaptureDiagnostic("old series", requestID: state.captureRequestID, seriesID: series)
+        #expect(state.captureDiagnosticsReport == beforeRestart)
+    }
+
+    @Test @MainActor
+    func inconsistentCaptureReportsRestartWithoutAdmittingTheAngle() throws {
+        let state = try selectedReadyState(selectionWorldPoint: .zero)
+        let authority = try #require(state.beginAutomaticCapture())
+        let progress = state.receiveAutomaticMeasurement(
+            automaticCapture(center: .zero, horizontalForward: .zero), authority: authority
+        )
+        #expect(progress == .inconsistent(.invalidMeasurement))
+        #expect(state.capturedAngleRecords.isEmpty)
+        #expect(state.captureDiagnosticsReport.contains("post_extraction=restart reason=inconsistent,invalid_measurement"))
+        #expect(!state.captureDiagnosticsReport.contains("consensus_lwh_mm="))
     }
 
     @Test @MainActor
@@ -542,6 +604,7 @@ struct ScannerOrchestrationTests {
             ) == nil
         )
         #expect(noTarget.capturedAngleRecords.isEmpty)
+        #expect(noTarget.captureDiagnostics.isEmpty)
 
         let state = try selectedReadyState(selectionWorldPoint: .zero)
         let firstAuthority = try #require(state.beginAutomaticCapture())
@@ -564,6 +627,8 @@ struct ScannerOrchestrationTests {
         )
         #expect(state.pendingAutomaticCaptureAuthority == currentAuthority)
         #expect(state.capturedAngleRecords.isEmpty)
+        #expect(state.captureDiagnostics.count == 1)
+        #expect(state.captureDiagnosticsReport.contains("post_extraction=retake reason=missing_bounds"))
 
         #expect(
             state.receiveAutomaticMeasurement(
@@ -1199,6 +1264,15 @@ struct ScannerOrchestrationTests {
         #expect(state.lastAutomaticSeriesOwnershipFailure == failure)
         #expect(state.targetFrameValidationMessage == failure.actionMessage)
         #expect(state.phase == .failed(failure.actionMessage))
+        let diagnostic = try #require(state.captureDiagnostics.last)
+        #expect(diagnostic.requestID == authority.captureRequestID)
+        #expect(diagnostic.seriesID == state.measurementSeriesID)
+        #expect(diagnostic.report.contains("post_extraction=retake reason=ownership.selectionOutsideReference attempted_angle=2"))
+        #expect(diagnostic.report.contains("candidate_lwh_mm=1000x800x1000 angle1_lwh_mm=1000x800x1000"))
+        #expect(diagnostic.report.contains("min_overlap_mm=-100 required_overlap_gt_mm=30"))
+        for privateValue in [firstTargetID.uuidString, secondTargetID.uuidString, "SIMD", "world", "camera", "yaw"] {
+            #expect(!diagnostic.report.contains(privateValue))
+        }
     }
 
     @Test @MainActor
@@ -1312,6 +1386,9 @@ struct ScannerOrchestrationTests {
         #expect(state.targetFrameValidationMessage == failure.actionMessage)
         #expect(state.phase == .failed(failure.actionMessage))
         #expect(!failure.actionMessage.contains("Diagnostic"))
+        let diagnostic = try #require(state.captureDiagnostics.last)
+        #expect(diagnostic.report.contains("post_extraction=retake reason=ownership.captureMissesSelection"))
+        #expect(diagnostic.report.contains("tap_margin_mm=-2020 tap_slack_mm=80"))
     }
 
     @Test @MainActor

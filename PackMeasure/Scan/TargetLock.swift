@@ -74,18 +74,18 @@ struct TargetLockBounds: Equatable, Sendable {
         with other: TargetLockBounds,
         minimumOverlapMeters: Float = 0
     ) -> Bool {
-        guard hasValidEvidence,
-              other.hasValidEvidence,
-              minimumOverlapMeters.isFinite,
-              minimumOverlapMeters >= 0 else {
-            return false
-        }
+        guard minimumOverlapMeters.isFinite, minimumOverlapMeters >= 0,
+              let overlap = minimumInteriorOverlap(with: other) else { return false }
+        return overlap > minimumOverlapMeters
+    }
 
-        let verticalOverlap = halfExtents.y
+    /// Smallest signed overlap across all five axes. Negative means a gap.
+    fileprivate func minimumInteriorOverlap(with other: TargetLockBounds) -> Float? {
+        guard hasValidEvidence, other.hasValidEvidence else { return nil }
+        var minimum = halfExtents.y
             + other.halfExtents.y
             - abs(other.center.y - center.y)
-        guard verticalOverlap > minimumOverlapMeters else { return false }
-
+        guard !minimum.isNaN else { return nil }
         let centerDelta = SIMD2<Float>(
             other.center.x - center.x,
             other.center.z - center.z
@@ -96,13 +96,14 @@ struct TargetLockBounds: Equatable, Sendable {
             other.horizontalXAxis,
             other.horizontalZAxis,
         ]
-        return separatingAxes.allSatisfy { axis in
+        for axis in separatingAxes {
             let projectedOverlap = projectedHorizontalRadius(on: axis)
                 + other.projectedHorizontalRadius(on: axis)
                 - abs(simd_dot(centerDelta, axis))
-            return projectedOverlap.isFinite
-                && projectedOverlap > minimumOverlapMeters
+            guard projectedOverlap.isFinite else { return nil }
+            minimum = min(minimum, projectedOverlap)
         }
+        return minimum
     }
 
     private var horizontalXAxis: SIMD2<Float> {
@@ -132,7 +133,7 @@ struct TargetSeriesReference: Equatable, Sendable {
     }
 }
 
-enum TargetSeriesOwnershipFailure: Equatable, Sendable {
+enum TargetSeriesOwnershipFailure: String, Equatable, Sendable {
     case invalidEvidence
     case staleSeries
     case selectionOutsideReference
@@ -222,6 +223,27 @@ struct TargetSeriesOwnershipValidator: Equatable, Sendable {
             return .rejected(.selectionOutsideReference)
         }
         return .valid
+    }
+
+    /// Share only rounded relative distances. Never include anchors, orientation or target IDs.
+    func comparisonDiagnostic(
+        _ candidate: TargetLockBounds,
+        selection: TargetSelectionContext,
+        reference: TargetSeriesReference?
+    ) -> String {
+        guard configurationIsValid, let slack = boundsSlack(for: candidate) else { return "" }
+        func mm(_ meters: Float) -> String {
+            guard meters.isFinite else { return "unavailable" }
+            return String(format: "%.0f", locale: Locale(identifier: "en_US_POSIX"), Double(meters) * 1_000)
+        }
+        let local = candidate.localCoordinates(of: selection.worldAnchor)
+        let margin = simd_reduce_min(candidate.halfExtents + slack - simd_abs(local))
+        var fields = ["tap_margin_mm=\(mm(margin))", "tap_slack_mm=\(mm(slack))"]
+        if let reference, let overlap = candidate.minimumInteriorOverlap(with: reference.bounds) {
+            fields.append("min_overlap_mm=\(mm(overlap))")
+            fields.append("required_overlap_gt_mm=\(mm(minimumInteriorOverlapMeters))")
+        }
+        return fields.joined(separator: " ")
     }
 
     private var configurationIsValid: Bool {

@@ -166,20 +166,49 @@ struct ScannerSheetView: View {
         private(set) var measurementWorkflow = MultiAngleMeasurementWorkflow()
         private(set) var capturedAngleRecords: [ScannerRecordedAngleCapture] = []
         private(set) var measurementSubject = TargetLockSubject.box
-        private(set) var captureDiagnostics: [String] = []
+
+        struct CaptureDiagnostic {
+            let requestID: Int
+            let seriesID: Int
+            var frame: String?
+            var decision: String?
+
+            var report: String {
+                let extraction = frame ?? "series=\(seriesID) request=\(requestID)\nframe_report=unavailable"
+                return [extraction, decision].compactMap { $0 }.joined(separator: "\n")
+            }
+
+            static func dimensions(_ value: MeasurementEstimate) -> String {
+                [value.lengthMeters, value.widthMeters, value.heightMeters].map { meters in
+                    let mm = meters * 1_000
+                    guard mm.isFinite else { return "unavailable" }
+                    return String(format: "%.0f", locale: Locale(identifier: "en_US_POSIX"), mm)
+                }.joined(separator: "x")
+            }
+        }
+
+        private(set) var captureDiagnostics: [CaptureDiagnostic] = []
 
         var captureDiagnosticsReport: String {
             let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
             let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
             return (["PackMeasure \(version) (\(build)) scan diagnostics",
-                     "Frame extraction results only; success does not imply multi-angle acceptance or accurate dimensions."]
-                    + captureDiagnostics).joined(separator: "\n\n")
+                     "Frame extraction success does not imply multi-angle acceptance or accurate dimensions.",
+                     "Post-extraction decisions use rounded millimeters. Negative overlap means a gap."]
+                    + captureDiagnostics.map(\.report)).joined(separator: "\n\n")
         }
 
-        func recordCaptureDiagnostic(_ report: String, requestID: Int, seriesID: Int) {
+        /// Extraction and admission arrive on separate main-actor callbacks in either order.
+        func recordCaptureDiagnostic(_ report: String? = nil, requestID: Int, seriesID: Int,
+                                     decision: String? = nil) {
             guard requestID == captureRequestID, seriesID == measurementSeriesID else { return }
-            captureDiagnostics.append(report)
-            if captureDiagnostics.count > 12 { captureDiagnostics.removeFirst(captureDiagnostics.count - 12) }
+            if captureDiagnostics.last?.requestID != requestID || captureDiagnostics.last?.seriesID != seriesID {
+                captureDiagnostics.append(CaptureDiagnostic(requestID: requestID, seriesID: seriesID))
+                if captureDiagnostics.count > 12 { captureDiagnostics.removeFirst() }
+            }
+            let index = captureDiagnostics.count - 1
+            if let report { captureDiagnostics[index].frame = report }
+            if let decision { captureDiagnostics[index].decision = decision }
         }
 
         private(set) var measurementMode = ScannerMeasurementMode.automaticPhotos
@@ -738,8 +767,30 @@ struct ScannerSheetView: View {
             }
 
             let capture = recordedCapture.measurement
-
+            let validator = TargetSeriesOwnershipValidator()
+            let retained = measurementWorkflow.captures.map(\.evidence.estimate)
+            func recordDecision(_ reason: String, result: String = "retake",
+                                consensus: MeasurementEstimate? = nil) {
+                let dimensions = CaptureDiagnostic.dimensions
+                var fields = [
+                    "post_extraction=\(result) reason=\(reason) attempted_angle=\(retained.count + 1)",
+                    "candidate_lwh_mm=\(dimensions(capture.evidence.estimate))"
+                ]
+                for (index, estimate) in retained.enumerated() {
+                    fields.append("angle\(index + 1)_lwh_mm=\(dimensions(estimate))")
+                }
+                if let bounds = capture.evidence.targetLockBounds {
+                    fields.append(validator.comparisonDiagnostic(
+                        bounds, selection: authority.selectionContext, reference: authority.seriesReference
+                    ))
+                }
+                if let consensus { fields.append("consensus_lwh_mm=\(dimensions(consensus))") }
+                recordCaptureDiagnostic(requestID: authority.captureRequestID,
+                                        seriesID: authority.identity.measurementSeriesID,
+                                        decision: fields.joined(separator: " "))
+            }
             guard capture.evidence.estimate.confidence != .low else {
+                recordDecision("low_confidence")
                 // A callback that owns the current pending request is terminal.
                 // Consume it only after classifying the result so malformed
                 // evidence cannot strand the state halfway through admission.
@@ -751,13 +802,14 @@ struct ScannerSheetView: View {
                 return nil
             }
             guard let bounds = capture.evidence.targetLockBounds else {
+                recordDecision("missing_bounds")
                 rejectAutomaticMeasurementEvidence(
                     "The selected item could not be verified in this photo. Retake the photo."
                 )
                 return nil
             }
 
-            let ownershipValidation = TargetSeriesOwnershipValidator()
+            let ownershipValidation = validator
                 .validateCapture(
                     bounds,
                     selection: authority.selectionContext,
@@ -766,6 +818,7 @@ struct ScannerSheetView: View {
                 )
             guard case .valid = ownershipValidation else {
                 if case .rejected(let failure) = ownershipValidation {
+                    recordDecision("ownership.\(failure.rawValue)")
                     rejectAutomaticSeriesOwnership(
                         failure,
                         identity: authority.identity
@@ -779,6 +832,7 @@ struct ScannerSheetView: View {
             if ownedAcceptedEvidence {
                 guard let context = candidateLifecycle.currentCaptureContext,
                       authority.lockedContext == context else {
+                    recordDecision("locked_context_mismatch")
                     rejectAutomaticMeasurementEvidence(
                         "PackMeasure could not verify the selected item's position. Retap the item and take the photo again."
                     )
@@ -791,6 +845,7 @@ struct ScannerSheetView: View {
                           worldAnchor: capture.evidence.geometryCenter,
                           bounds: bounds
                       ) else {
+                    recordDecision("target_promotion_failed")
                     rejectAutomaticMeasurementEvidence(
                         "PackMeasure could not verify the selected item's position. Retap the item and take the photo again."
                     )
@@ -798,6 +853,7 @@ struct ScannerSheetView: View {
                 }
             }
             guard let captureContext = candidateLifecycle.currentCaptureContext else {
+                recordDecision("missing_capture_context")
                 rejectAutomaticMeasurementEvidence(
                     "PackMeasure could not verify the selected item's position. Retap the item and take the photo again."
                 )
@@ -811,6 +867,7 @@ struct ScannerSheetView: View {
             var candidateSeriesReference = seriesTargetReference
             if admittedAngle {
                 guard candidateLifecycle.recordAcceptedAngle(using: captureContext) else {
+                    recordDecision("angle_registration_failed")
                     rejectAutomaticMeasurementEvidence(
                         "PackMeasure could not safely add this photo. Retap the same item and take the photo again."
                     )
@@ -839,8 +896,13 @@ struct ScannerSheetView: View {
             }
             switch progress {
             case .accepted(let consensus):
+                recordDecision(progress.diagnosticDescription, result: "accepted", consensus: consensus)
                 estimate = consensus
-            case .awaitingFirstAngle, .needsAnotherAngle, .inconsistent:
+            case .inconsistent:
+                recordDecision(progress.diagnosticDescription, result: "restart")
+                estimate = nil
+            case .awaitingFirstAngle, .needsAnotherAngle:
+                recordDecision(progress.diagnosticDescription, result: admittedAngle ? "retained" : "retake")
                 estimate = nil
             }
             phase = .measured
