@@ -656,6 +656,103 @@ final class PackingPlannerTests: XCTestCase {
         XCTAssertFalse(evaluation.rejections.contains(where: { $0.reason.contains("measured rear door") }))
     }
 
+    func testCatalogFormattingAndUnitRoundTripsCannotTurnVolumeFailureIntoPass() throws {
+        let profile = try XCTUnwrap(PackingVehicleCatalog.conservativeMovingFleet().first { $0.id == "uhaul-15-foot" })
+        let catalog = AssignedVehicleSpec.fromCatalog(profile)
+        let carton = try PackingItem(
+            name: "Carton",
+            dimensions: ItemDimensions(lengthInches: 20, widthInches: 20, heightInches: 20),
+            quantity: 115, stackability: .stackable(maxLayers: 4)
+        )
+        func check(_ draft: AssignedVehicleDraft) throws {
+            let saved = try draft.validatedSpec()
+            XCTAssertEqual(saved, catalog)
+            let evaluation = PackingPlanner().evaluateAssignedVehicle(saved, carrying: [carton])
+            XCTAssertEqual(evaluation.summary.requiredCubicFeet, 585.65, accuracy: 0.01)
+            XCTAssertEqual(evaluation.vehicle.usableCargoVolumeCubicFeet, 573)
+            XCTAssertFalse(evaluation.passesListedChecks)
+            XCTAssertEqual(evaluation.rejections.map(\.constraint), [
+                .insufficientVolume(requiredCubicFeet: evaluation.summary.requiredCubicFeet, availableCubicFeet: 573)
+            ])
+        }
+
+        var draft = AssignedVehicleDraft(existing: catalog)
+        try check(draft)
+        draft.interiorLengthText = "180.0"
+        draft.interiorWidthText = " 92,00 "
+        draft.doorHeightText = "077.00"
+        try check(draft)
+        for _ in 0..<5 {
+            draft.changeInputUnit(to: .centimeters)
+            XCTAssertEqual(try XCTUnwrap(Double(draft.interiorLengthText)), 457.2, accuracy: 1e-9)
+            draft.interiorLengthText = "457,200"
+            try check(draft)
+            draft.changeInputUnit(to: .inches)
+            try check(draft)
+        }
+    }
+
+    func testPartialMeasurementsKeepCatalogCeilingAndAxisSourcesAcrossReopen() throws {
+        let profile = try XCTUnwrap(PackingVehicleCatalog.conservativeMovingFleet().first { $0.id == "uhaul-15-foot" })
+        let catalog = AssignedVehicleSpec.fromCatalog(profile)
+        var draft = AssignedVehicleDraft(existing: catalog)
+        draft.interiorLengthText = "181"
+        draft.doorWidthText = "85"
+        draft.changeInputUnit(to: .centimeters)
+        let edited = try draft.validatedSpec()
+        XCTAssertEqual(edited.interiorProvenance, .mixed)
+        XCTAssertEqual(edited.doorProvenance, .mixed)
+        XCTAssertEqual(edited.interiorSourceLabel, "Entered length · catalog width, height")
+        XCTAssertEqual(edited.doorSourceLabel, "Entered width · catalog height")
+        XCTAssertEqual(edited.catalogCargoVolumeCubicFeet, 764)
+        XCTAssertEqual(edited.profile(loadMix: .mixedHousehold).usableCargoVolumeCubicFeet, 573)
+
+        let reopened = try JSONDecoder().decode(AssignedVehicleSpec.self, from: JSONEncoder().encode(edited))
+        draft = AssignedVehicleDraft(existing: reopened)
+        XCTAssertEqual(try draft.validatedSpec(), edited)
+        draft.interiorWidthText = "70"
+        let narrower = try draft.validatedSpec()
+        XCTAssertEqual(narrower.interiorSourceLabel, "Entered length, width · catalog height")
+        XCTAssertEqual(narrower.catalogCargoVolumeCubicFeet, 764)
+        let smallerVolume = try XCTUnwrap(narrower.interiorDimensions).cubicFeet
+        XCTAssertLessThan(smallerVolume, 764)
+        XCTAssertEqual(narrower.profile(loadMix: .mixedHousehold).advertisedCargoVolumeCubicFeet, smallerVolume)
+
+        draft.interiorWidthText = "93"
+        draft.interiorHeightText = "87"
+        let remeasured = try draft.validatedSpec()
+        XCTAssertEqual(remeasured.interiorProvenance, .measured)
+        XCTAssertEqual(remeasured.profile(loadMix: .mixedHousehold).usableCargoVolumeCubicFeet, 573)
+
+        draft.interiorLengthText = "180.0"
+        draft.interiorWidthText = "92"
+        draft.interiorHeightText = "86"
+        draft.doorWidthText = "87"
+        XCTAssertEqual(try draft.validatedSpec(), catalog)
+    }
+
+    func testVehicleDraftValidatesNewMeasurementsAndKeepsDoorOptional() throws {
+        var draft = AssignedVehicleDraft()
+        draft.interiorLengthText = "180"
+        draft.interiorWidthText = "92"
+        draft.interiorHeightText = "86"
+        XCTAssertThrowsError(try draft.validatedSpec())
+        draft.doorMeasured = false
+        let custom = try draft.validatedSpec()
+        XCTAssertEqual(custom.interiorProvenance, .measured)
+        XCTAssertEqual(custom.doorProvenance, .unmeasured)
+        XCTAssertNil(custom.catalogCargoVolumeCubicFeet)
+        XCTAssertEqual(custom.profile(loadMix: .mixedHousehold).usableCargoVolumeCubicFeet, 618.125)
+        draft.interiorLengthText = "481"
+        XCTAssertThrowsError(try draft.validatedSpec())
+        draft.interiorLengthText = "invalid"
+        draft.changeInputUnit(to: .centimeters)
+        XCTAssertEqual(draft.interiorLengthText, "invalid")
+        XCTAssertThrowsError(try draft.validatedSpec())
+        draft.interiorLengthText = "1219.2"
+        XCTAssertEqual(try draft.validatedSpec().interiorDimensions?.lengthInches, 480)
+    }
+
     private func makeVehicle(
         id: String,
         name: String,

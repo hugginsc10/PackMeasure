@@ -231,6 +231,7 @@ enum PackingVehicleCatalog {
 
 enum PackingDimensionProvenance: String, Codable, Hashable, Sendable {
     case catalog
+    case mixed
     case measured
     case unmeasured
 
@@ -238,11 +239,34 @@ enum PackingDimensionProvenance: String, Codable, Hashable, Sendable {
         switch self {
         case .catalog:
             "Catalog profile"
+        case .mixed:
+            "Catalog and entered measurements"
         case .measured:
             "Entered measurements"
         case .unmeasured:
             "Not measured"
         }
+    }
+
+    var dimensionDescription: String {
+        switch self {
+        case .catalog: "catalog"
+        case .mixed: "partially measured"
+        case .measured: "measured"
+        case .unmeasured: "unmeasured"
+        }
+    }
+
+    static func comparing(_ fields: [(name: String, changed: Bool)]) -> Self {
+        if fields.allSatisfy({ !$0.changed }) { return .catalog }
+        return fields.allSatisfy(\.changed) ? .measured : .mixed
+    }
+
+    func title(for fields: [(name: String, changed: Bool)]) -> String {
+        guard self == .mixed, !fields.isEmpty else { return title }
+        let entered = fields.filter(\.changed).map(\.name).joined(separator: ", ")
+        let catalog = fields.filter { !$0.changed }.map(\.name).joined(separator: ", ")
+        return "Entered \(entered) · catalog \(catalog)"
     }
 }
 
@@ -253,6 +277,40 @@ struct AssignedVehicleSpec: Codable, Equatable, Sendable {
     var interiorProvenance: PackingDimensionProvenance
     var doorProvenance: PackingDimensionProvenance
     var catalogCargoVolumeCubicFeet: Double?
+
+    // Keep the original values after an edit so reopening or reverting one
+    // field never reclassifies the other axes. Older catalog records stored
+    // the reference values directly in interiorDimensions/rearDoorOpening.
+    private var originalCatalogInterior: ItemDimensions?
+    private var originalCatalogDoor: DoorOpening?
+
+    var catalogInterior: ItemDimensions? {
+        interiorProvenance == .catalog ? interiorDimensions : originalCatalogInterior
+    }
+
+    var catalogDoor: DoorOpening? {
+        doorProvenance == .catalog ? rearDoorOpening : originalCatalogDoor
+    }
+
+    private var interiorChanges: [(name: String, changed: Bool)] {
+        guard let originalCatalogInterior, let interiorDimensions else { return [] }
+        return [
+            ("length", originalCatalogInterior.lengthInches != interiorDimensions.lengthInches),
+            ("width", originalCatalogInterior.widthInches != interiorDimensions.widthInches),
+            ("height", originalCatalogInterior.heightInches != interiorDimensions.heightInches)
+        ]
+    }
+
+    private var doorChanges: [(name: String, changed: Bool)] {
+        guard let originalCatalogDoor, let rearDoorOpening else { return [] }
+        return [
+            ("width", originalCatalogDoor.widthInches != rearDoorOpening.widthInches),
+            ("height", originalCatalogDoor.heightInches != rearDoorOpening.heightInches)
+        ]
+    }
+
+    var interiorSourceLabel: String { interiorProvenance.title(for: interiorChanges) }
+    var doorSourceLabel: String { doorProvenance.title(for: doorChanges) }
 
     init(
         name: String,
@@ -268,7 +326,7 @@ struct AssignedVehicleSpec: Codable, Equatable, Sendable {
         self.rearDoorOpening = rearDoorOpening
         self.interiorProvenance = interiorDimensions == nil ? .unmeasured : interiorProvenance
         self.doorProvenance = rearDoorOpening == nil ? .unmeasured : (doorProvenance ?? .measured)
-        if self.interiorProvenance == .catalog,
+        if interiorDimensions != nil,
            let catalogCargoVolumeCubicFeet,
            catalogCargoVolumeCubicFeet.isFinite,
            catalogCargoVolumeCubicFeet > 0 {
@@ -289,13 +347,34 @@ struct AssignedVehicleSpec: Codable, Equatable, Sendable {
         )
     }
 
+    func edited(name: String, interior: ItemDimensions, door: DoorOpening?) -> AssignedVehicleSpec {
+        var result = AssignedVehicleSpec(
+            name: name, interiorDimensions: interior, rearDoorOpening: door,
+            catalogCargoVolumeCubicFeet: catalogCargoVolumeCubicFeet
+        )
+        if let catalogInterior {
+            result.originalCatalogInterior = catalogInterior
+            result.interiorProvenance = .comparing(result.interiorChanges)
+            if result.interiorProvenance == .catalog { result.originalCatalogInterior = nil }
+        }
+        if let catalogDoor, door != nil {
+            result.originalCatalogDoor = catalogDoor
+            result.doorProvenance = .comparing(result.doorChanges)
+            if result.doorProvenance == .catalog { result.originalCatalogDoor = nil }
+        }
+        return result
+    }
+
     func profile(loadMix: PackingLoadMix) -> PackingVehicleProfile {
         let grossVolume: Double
-        if interiorProvenance == .catalog,
-           let catalogVolume = catalogCargoVolumeCubicFeet,
+        if let catalogVolume = catalogCargoVolumeCubicFeet,
            catalogVolume.isFinite,
            catalogVolume > 0 {
-            grossVolume = catalogVolume
+            // A tape measurement can shrink the available space. It cannot
+            // establish that the vehicle exceeds its advertised capacity.
+            grossVolume = interiorProvenance == .catalog
+                ? catalogVolume
+                : min(catalogVolume, max(Double.leastNormalMagnitude, interiorDimensions?.cubicFeet ?? catalogVolume))
         } else {
             grossVolume = max(0.1, interiorDimensions?.cubicFeet ?? 1)
         }
