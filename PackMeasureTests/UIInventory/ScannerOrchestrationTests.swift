@@ -1475,6 +1475,70 @@ struct ScannerOrchestrationTests {
         #expect(state.lastAutomaticCaptureRejection == .boxNearFaceMismatch)
     }
 
+    @Test @MainActor
+    func retakingFirstAngleAfterRepeatedMismatchesRequiresAFreshSeriesAndTap() throws {
+        let state = try acceptedFirstAngleState(center: .zero)
+        let original = try #require(state.seriesTargetReference)
+        let seriesID = state.measurementSeriesID
+        let separateCenter = SIMD3<Float>(1.2, 0, 0)
+        let separateCapture = automaticCapture(
+            center: separateCenter,
+            viewpointPosition: [2, 0, 0],
+            horizontalForward: [-1, 0]
+        )
+        #expect(state.replaceablePhotoSeriesID == nil)
+
+        func rejectSeparateCapture() throws -> ScannerSheetView.ScannerStateModel.AutomaticPhotoCaptureAuthority {
+            state.prepareForAiming()
+            #expect(state.previewBecameReady())
+            _ = try #require(state.selectAutomaticTarget(
+                rawCameraNormalizedPoint: [0.5, 0.5],
+                selectionSurface: selectionSurface(worldPoint: separateCenter)
+            ))
+            let authority = try #require(state.beginAutomaticCapture())
+            #expect(!state.retakeFirstAngle(in: seriesID))
+            #expect(authority.seriesReference == original)
+            #expect(state.receiveAutomaticMeasurement(separateCapture, authority: authority) == nil)
+            #expect(state.lastAutomaticSeriesOwnershipFailure == .selectionOutsideReference)
+            #expect(state.replaceablePhotoSeriesID == seriesID)
+            #expect(state.seriesTargetReference == original)
+            #expect(state.capturedAngleRecords.count == 1)
+            return authority
+        }
+
+        _ = try rejectSeparateCapture()
+        let oldAuthority = try rejectSeparateCapture()
+        let previousPreview = state.previewRequestID
+        #expect(!state.retakeFirstAngle(in: seriesID + 1))
+        #expect(state.retakeFirstAngle(in: seriesID))
+        #expect(!state.retakeFirstAngle(in: seriesID))
+        #expect(state.measurementSeriesID == seriesID + 1)
+        #expect(state.measurementProgress == .awaitingFirstAngle)
+        #expect(state.capturedAngleRecords.isEmpty)
+        #expect(state.seriesTargetReference == nil)
+        #expect(state.activeTargetIdentity == nil)
+        #expect(state.lastAutomaticSeriesOwnershipFailure == nil)
+        #expect(state.estimate == nil)
+        #expect(state.previewRequestID == previousPreview + 1)
+        #expect(state.requiresFreshCameraEvidence)
+        #expect(state.previewBecameReady())
+        #expect(!state.canStartAutomaticCapture)
+
+        let freshTarget = try #require(state.selectAutomaticTarget(
+            rawCameraNormalizedPoint: [0.5, 0.5],
+            selectionSurface: selectionSurface(worldPoint: separateCenter)
+        ))
+        let fresh = try #require(state.beginAutomaticCapture())
+        #expect(fresh.seriesReference == nil)
+        #expect(state.receiveAutomaticMeasurement(separateCapture, authority: oldAuthority) == nil)
+        #expect(state.pendingAutomaticCaptureAuthority == fresh)
+        let progress = try #require(state.receiveAutomaticMeasurement(separateCapture, authority: fresh))
+        #expect(progress == .needsAnotherAngle(reason: .firstAngleCaptured, acceptedCount: 1))
+        #expect(state.seriesTargetReference?.originIdentity == freshTarget)
+        #expect(state.capturedAngleRecords.count == 1)
+        #expect(state.estimate == nil)
+    }
+
     @MainActor
     private func readyState() -> ScannerSheetView.ScannerStateModel {
         let state = ScannerSheetView.ScannerStateModel()

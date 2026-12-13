@@ -217,7 +217,8 @@ struct Build33ScannerPresentationTests {
             )
         )
         #expect(secondAngle.sectionTitle == "Retake angle 2")
-        #expect(secondAngle.actionTitle == "Retake photo")
+        #expect(secondAngle.actionTitle == "Retake angle 2")
+        #expect(secondAngle.actionTitle != ScannerActionCopy.retakeFirstAngle)
         #expect(secondAngle.actionHint.localizedCaseInsensitiveContains("keeps Angle 1"))
         #expect(!secondAngle.discardsAcceptedAngles)
 
@@ -229,6 +230,7 @@ struct Build33ScannerPresentationTests {
             )
         )
         #expect(thirdAngle.sectionTitle == "Retake angle 3")
+        #expect(thirdAngle.actionTitle == "Retake angle 3")
         #expect(thirdAngle.actionHint.localizedCaseInsensitiveContains("Angles 1 through 2"))
         #expect(!thirdAngle.discardsAcceptedAngles)
 

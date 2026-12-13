@@ -847,6 +847,30 @@ struct ScannerSheetView: View {
             return progress
         }
 
+        /// Offer a fresh reference only when the ordinary retry would keep
+        /// the current one. A terminal disagreement already has Restart scan.
+        var replaceablePhotoSeriesID: Int? {
+            guard measurementMode == .automaticPhotos,
+                  !capturedAngleRecords.isEmpty,
+                  !isPreparingForAiming, !isApplyingCameraZoom,
+                  pendingAutomaticCaptureAuthority == nil,
+                  case .needsAnotherAngle = measurementProgress,
+                  case .retryRequired = ScannerCapturePolicy.reviewState(
+                      phase: phase, estimate: estimate, measurementProgress: measurementProgress
+                  ) else { return nil }
+            return measurementSeriesID
+        }
+
+        @discardableResult
+        func retakeFirstAngle(in seriesID: Int) -> Bool {
+            guard replaceablePhotoSeriesID == seriesID else { return false }
+            // Later photos were checked against the original first angle.
+            // Never reassign them, or a pending tap, to its replacement.
+            resetMeasurementSeries()
+            requestFreshPreviewReadiness()
+            return true
+        }
+
         func resetMeasurementSeries() {
             if var guidedCaptureSession {
                 guidedCaptureSession.clear(for: .restart)
@@ -1246,6 +1270,7 @@ struct ScannerSheetView: View {
     @State private var maxStackLayers = 2
     @State private var mayRotate = false
     @State private var inventorySaveError: String?
+    @State private var replacingPhotoSeriesID: Int?
 
     var body: some View {
         NavigationStack {
@@ -1643,10 +1668,31 @@ struct ScannerSheetView: View {
 
     private var retryActionBar: some View {
         HStack {
-            Button("Close") {
-                closeScanner()
+            if let seriesID = scannerState.replaceablePhotoSeriesID {
+                Button(ScannerActionCopy.retakeFirstAngle) {
+                    replacingPhotoSeriesID = seriesID
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier(ScannerBuild33AccessibilityID.retakeFirstAngle)
+                .accessibilityHint("Asks before discarding the photo angles in this scan.")
+                .confirmationDialog("Retake angle 1?", isPresented: Binding(
+                    get: { replacingPhotoSeriesID != nil },
+                    set: { if !$0 { replacingPhotoSeriesID = nil } }
+                ), titleVisibility: .visible, presenting: replacingPhotoSeriesID) { pendingID in
+                    Button(ScannerActionCopy.retakeFirstAngle, role: .destructive) {
+                        replacingPhotoSeriesID = nil
+                        scannerState.retakeFirstAngle(in: pendingID)
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: { _ in
+                    Text("This discards all photo angles in this scan. Start again with the top and two sides in view.")
+                }
+            } else {
+                Button("Close") {
+                    closeScanner()
+                }
+                .buttonStyle(.bordered)
             }
-            .buttonStyle(.bordered)
 
             Button {
                 prepareForAiming()
@@ -2174,21 +2220,22 @@ enum ScannerGuidanceCopy {
         for reason: MeasurementAdditionalAngleReason,
         acceptedAngleCount: Int
     ) -> String {
-        switch reason {
+        let resume = "Tap “\(ScannerActionCopy.compareAnotherAngle)” and wait for the live view."
+        return switch reason {
         case .firstAngleCaptured:
-            "First angle captured. Keep the item still, move around it, and take a second photo."
+            "Angle 1 captured. \(resume) Move slowly to another side, keeping the item still and in view."
         case .viewpointTooSimilar:
             if acceptedAngleCount >= 2 {
-                "That view was still too similar to the saved angles. Keep the item still; move farther left or right and raise or lower the phone for the final photo."
+                "Too close to the saved angles. \(resume) Keep the item still and in view. Move slowly left or right and raise or lower the phone."
             } else {
-                "That view was too similar. Move farther left or right without moving the item."
+                "That view was too similar. \(resume) Move slowly farther left or right, keeping the item still and in view."
             }
         case .thirdAngleRequired:
-            "Good agreement so far. Take one final photo from another side with the phone higher or lower."
+            "\(resume) Move slowly to another side, keeping the item in view. Hold the phone higher or lower for the final photo."
         case .elevationTooSimilar:
-            "Change camera height for the final photo. Raise or lower the phone and move around the item."
+            "\(resume) Move slowly with the item in view. Raise or lower the phone to change camera height for the final photo."
         case .dimensionsDisagree:
-            "The first two angles differed. Take one final photo from another side with the phone higher or lower."
+            "The first two angles differed. \(resume) Move slowly with the item in view and hold the phone higher or lower for the final photo."
         case .unclearShape:
             "We couldn't confirm the shape. Keep the item still and retake this photo from higher up so more of the top is visible."
         }
@@ -2384,6 +2431,7 @@ enum ScannerActionCopy {
     static let checkingSupport = "Starting camera…"
     static let measureAgain = "Retake photo"
     static let retryPhoto = "Retake photo"
+    static let retakeFirstAngle = "Retake angle 1"
     static let compareAnotherAngle = "Compare another angle"
     static let restartScan = "Restart scan"
     static let preparingPreview = "Opening camera…"

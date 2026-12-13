@@ -143,7 +143,7 @@ enum TargetSeriesOwnershipFailure: Equatable, Sendable {
         case .invalidEvidence, .staleSeries:
             "Retap the same item before taking the photo."
         case .selectionOutsideReference:
-            "That tap appears to be on a different item. Retap the same item you used for angle 1."
+            "We couldn't match the item's position to angle 1. Retry this angle or retake angle 1. Wait for the live view before moving."
         case .captureMissesSelection:
             "PackMeasure lost the item you tapped. Retap the same item and take the photo again."
         }

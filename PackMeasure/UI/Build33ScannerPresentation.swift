@@ -112,9 +112,10 @@ struct ScannerRetryPresentation: Equatable, Sendable {
         let retainedDescription = retainedAngleCount == 1
             ? "Keeps Angle 1"
             : "Keeps Angles 1 through \(retainedAngleCount)"
+        let retakeTitle = "Retake angle \(retainedAngleCount + 1)"
         return ScannerRetryPresentation(
-            sectionTitle: "Retake angle \(retainedAngleCount + 1)",
-            actionTitle: ScannerActionCopy.retryPhoto,
+            sectionTitle: retakeTitle,
+            actionTitle: retakeTitle,
             actionHint:
                 "\(retainedDescription) and opens the camera to retake Angle "
                     + "\(retainedAngleCount + 1).",
@@ -452,6 +453,7 @@ enum ScannerBuild33AccessibilityID {
     static let targetStatus = "scanner.target.status"
     static let retryMessage = "scanner.retry.message"
     static let retryPrimaryAction = "scanner.retry.primary-action"
+    static let retakeFirstAngle = "scanner.retry.first-angle"
     static let guidedPrompt = "scanner.guided.prompt"
     static let guidedFeedback = "scanner.guided.feedback"
 

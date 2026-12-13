@@ -29,11 +29,12 @@ height-diverse viewpoint before it will enable saving.
 
 1. Put one item in view with visible separation from the background.
 2. Stand at a three-quarter angle so the front, side, and top are visible.
-3. Keep the whole item inside the guide and tap **Take photo**.
-4. Keep the item still, move around it, and capture the requested second angle.
-   PackMeasure verifies camera movement from the same AR session instead of
-   counting another photo from the same spot.
-5. Capture the required third angle from another side with the phone at least
+3. Keep the whole item inside the guide, tap a solid face, then tap **Take photo**.
+4. Keep the item still. Tap **Compare another angle** and wait for the live
+   camera view to return before moving. Move slowly to another side while
+   keeping the whole item in view. Tap the item again and take the second photo.
+5. Resume the live view the same way before moving for the third photo.
+   Capture the third angle from another side with the phone at least
    about 8 inches (20 cm) higher or lower than an earlier viewpoint. A third
    photo without enough height change is rejected without discarding the first
    two captures.
@@ -43,6 +44,12 @@ height-diverse viewpoint before it will enable saving.
    discarded.
 7. Set quantity, stacking, and whether the item may safely turn on its side,
    then save it.
+
+If a photo fails, **Retake angle 2** or **Retake angle 3** keeps the earlier
+photos. Wait for the live view before changing position. If the first view
+looks wrong or the app repeatedly cannot match it, choose **Retake angle 1**
+and confirm to discard this scan's angles and start fresh. For a box, you
+can also switch to **Restart with 4 points** for a separate guided measurement.
 
 PackMeasure compares raw meter values, not the rounded inches shown in the UI.
 Agreement improves repeatability but does not prove ground-truth accuracy. The
