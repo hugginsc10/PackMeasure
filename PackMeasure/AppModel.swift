@@ -61,6 +61,10 @@ final class AppModel {
         orientationPolicy: ItemOrientationPolicy = .keepUpright
     ) -> Bool {
         guard loadIfNeeded() else { return false }
+        guard MeasuredItem.validDimensions(estimate.lengthMeters, estimate.widthMeters, estimate.heightMeters) else {
+            bannerMessage = MeasuredItem.dimensionGuidance
+            return false
+        }
         var next = items
         next.append(
             MeasuredItem(
@@ -103,21 +107,19 @@ final class AppModel {
             next[index].heightMeters = original.heightMeters
             next[index].originalDimensions = nil
         } else if lengthMeters != nil || widthMeters != nil || heightMeters != nil {
-            let maxDimensionMeters = ManualEntryDraft.maximumDimensionInches * 0.0254
             guard let lengthMeters, let widthMeters, let heightMeters,
-                  lengthMeters.isFinite, widthMeters.isFinite, heightMeters.isFinite,
-                  lengthMeters > 0, widthMeters > 0, heightMeters > 0,
-                  lengthMeters <= maxDimensionMeters,
-                  widthMeters <= maxDimensionMeters,
-                  heightMeters <= maxDimensionMeters else {
+                  MeasuredItem.validDimensions(lengthMeters, widthMeters, heightMeters) else {
+                bannerMessage = MeasuredItem.dimensionGuidance
                 return false
             }
             let current = next[index]
-            let changed = abs(current.lengthMeters - lengthMeters) > 0.0001
+            let changed = !current.hasValidDimensions
+                || abs(current.lengthMeters - lengthMeters) > 0.0001
                 || abs(current.widthMeters - widthMeters) > 0.0001
                 || abs(current.heightMeters - heightMeters) > 0.0001
             if changed {
                 if let original = next[index].originalDimensions,
+                   MeasuredItem.validDimensions(original.lengthMeters, original.widthMeters, original.heightMeters),
                    abs(original.lengthMeters - lengthMeters) <= 0.0001,
                    abs(original.widthMeters - widthMeters) <= 0.0001,
                    abs(original.heightMeters - heightMeters) <= 0.0001 {
@@ -138,6 +140,10 @@ final class AppModel {
                     next[index].heightMeters = heightMeters
                 }
             }
+        }
+        guard next[index].hasValidDimensions else {
+            bannerMessage = MeasuredItem.dimensionGuidance
+            return false
         }
         next[index].name = normalizedName(name)
         next[index].quantity = max(1, quantity)
@@ -190,18 +196,37 @@ final class AppModel {
         PackingPlanner().summary(for: packingItems)
     }
 
+    private static let incompleteLoadMessage = "Correct the excluded item dimensions before checking a vehicle."
+
     var vehicleRecommendation: PackingVehicleRecommendation {
-        PackingPlanner().recommendVehicle(
-            for: packingItems,
+        let included = packingItems
+        guard included.count == items.count else {
+            return PackingVehicleRecommendation(
+                vehicle: nil, summary: PackingPlanner().summary(for: included),
+                reason: Self.incompleteLoadMessage, rejections: []
+            )
+        }
+        return PackingPlanner().recommendVehicle(
+            for: included,
             from: PackingVehicleCatalog.conservativeMovingFleet(loadMix: loadMix)
         )
     }
 
     var assignedVehicleEvaluation: AssignedVehicleEvaluation? {
         guard let assignedVehicle else { return nil }
+        let included = packingItems
+        guard included.count == items.count else {
+            let vehicle = assignedVehicle.profile(loadMix: loadMix)
+            return AssignedVehicleEvaluation(
+                spec: assignedVehicle, vehicle: vehicle,
+                summary: PackingPlanner().summary(for: included, in: vehicle),
+                passesListedChecks: false, headline: Self.incompleteLoadMessage, rejections: [],
+                unverifiedConstraintsNote: AssignedVehicleEvaluation.defaultUnverifiedConstraintsNote
+            )
+        }
         return PackingPlanner().evaluateAssignedVehicle(
             assignedVehicle,
-            carrying: packingItems,
+            carrying: included,
             loadMix: loadMix
         )
     }

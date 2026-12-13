@@ -233,26 +233,20 @@ struct PackingPlanner: Sendable {
         stackability: ItemStackability,
         vehicleHeight: Double?
     ) -> Double {
-        let declaredLayers = stackability.declaredLayers
-        let actualLayers: Int
-        if let vehicleHeight {
-            let usableStackHeight = max(
-                0,
-                vehicleHeight - policy.clearanceMarginInches
-            )
-            let heightLimitedLayers = max(
-                1,
-                Int(floor(usableStackHeight / orientation.height))
-            )
-            actualLayers = min(declaredLayers, heightLimitedLayers)
-        } else {
-            actualLayers = declaredLayers
+        let declaredLayers = min(stackability.declaredLayers, quantity)
+        guard declaredLayers > 1 else {
+            return orientation.footprintSquareFeet * Double(quantity)
         }
 
-        let floorPositions = Int(
-            ceil(Double(quantity) / Double(actualLayers))
-        )
-        return orientation.footprintSquareFeet * Double(floorPositions)
+        // Floor positions are used only as a multiplier. Keep the quotient
+        // in floating point so even an overflowing height ratio is bounded
+        // by the declared stack limit before computing the floor area.
+        var layers = Double(declaredLayers)
+        if let vehicleHeight {
+            let usableHeight = max(0, vehicleHeight - policy.clearanceMarginInches)
+            layers = min(layers, max(1, floor(usableHeight / orientation.height)))
+        }
+        return orientation.footprintSquareFeet * ceil(Double(quantity) / layers)
     }
 
     private func firstRejection(

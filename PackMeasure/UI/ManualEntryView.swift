@@ -4,6 +4,7 @@ import SwiftUI
 enum ManualEntryValidationError: Error, Equatable {
     case missingDimensions
     case nonPositiveDimensions
+    case dimensionsTooSmall
     case dimensionsTooLarge
     case invalidQuantity
     case invalidStackLimit
@@ -16,6 +17,8 @@ extension ManualEntryValidationError: LocalizedError {
             "Enter length, width, and height as numbers in inches."
         case .nonPositiveDimensions:
             "Every dimension must be greater than zero."
+        case .dimensionsTooSmall:
+            "Every dimension must be at least 0.1 mm (about 0.004 in)."
         case .dimensionsTooLarge:
             "Every dimension must be 480 inches (40 ft) or less."
         case .invalidQuantity:
@@ -41,7 +44,7 @@ struct ManualEntrySubmission {
 }
 
 struct ManualEntryDraft {
-    static let maximumDimensionInches = 480.0
+    static let maximumDimensionInches = MeasuredItem.maximumDimensionInches
 
     private(set) var inputUnit: MeasurementInputUnit
     var name = ""
@@ -131,6 +134,10 @@ struct ManualEntryDraft {
               length > 0, width > 0, height > 0
         else {
             throw ManualEntryValidationError.nonPositiveDimensions
+        }
+
+        guard inputUnit.meters(from: min(length, width, height)) >= MeasuredItem.dimensionRangeMeters.lowerBound else {
+            throw ManualEntryValidationError.dimensionsTooSmall
         }
 
         guard length <= maximumDimensionInInputUnit,

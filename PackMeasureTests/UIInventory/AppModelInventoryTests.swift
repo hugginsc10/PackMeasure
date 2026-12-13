@@ -525,6 +525,69 @@ struct AppModelInventoryTests {
         #expect(SavedMeasurementCopy.qualitySummary(for: restored) == "3-angle agreement — approximate; verify tight clearances")
     }
 
+    @Test
+    func extremeLegacyHeightStaysEditableButCannotPassAnIncompleteLoad() throws {
+        let harness = try InventoryHarness()
+        let valid = recoveryItem
+        var invalid = recoveryItem
+        invalid.name = "Legacy flat box"
+        invalid.heightMeters = meters(fromInches: 1e-18)
+        invalid.stackability = .stackable(maxLayers: 4)
+        try harness.store.save([valid, invalid])
+        let profile = try #require(PackingVehicleCatalog.conservativeMovingFleet().first { $0.id == "cargo-van" })
+        try harness.store.saveAssignedVehicle(.fromCatalog(profile))
+        let original = try Data(contentsOf: harness.url)
+
+        let model = AppModel(store: harness.store)
+        #expect(model.loadIfNeeded())
+        #expect(model.items == [valid, invalid])
+        #expect(model.ignoredPackingItemCount == 1)
+        #expect(model.planningSummary.pieceCount == 1)
+        #expect(model.vehicleRecommendation.vehicle == nil)
+        #expect(model.assignedVehicleEvaluation?.passesListedChecks == false)
+        #expect(model.shareText(units: .inches).contains("Correct the excluded item dimensions"))
+        #expect(try Data(contentsOf: harness.url) == original)
+
+        var badEstimate = recoveryEstimate
+        badEstimate.widthMeters = invalid.heightMeters
+        #expect(!model.addItem(name: "New", estimate: badEstimate, quantity: 1))
+        #expect(!model.updateItem(
+            id: valid.id, name: valid.name, quantity: 1, stackability: .notStackable,
+            orientationPolicy: .keepUpright, lengthMeters: invalid.heightMeters,
+            widthMeters: valid.widthMeters, heightMeters: valid.heightMeters
+        ))
+        #expect(try Data(contentsOf: harness.url) == original)
+
+        #expect(model.updateItem(
+            id: invalid.id, name: invalid.name, quantity: 1, stackability: .notStackable,
+            orientationPolicy: .keepUpright, lengthMeters: invalid.lengthMeters,
+            widthMeters: invalid.widthMeters, heightMeters: 0.3
+        ))
+        let reopened = AppModel(store: harness.store)
+        #expect(reopened.loadIfNeeded())
+        #expect(reopened.items.map(\.id) == [valid.id, invalid.id])
+        #expect(reopened.ignoredPackingItemCount == 0)
+        #expect(reopened.planningSummary.pieceCount == 2)
+        #expect(reopened.vehicleRecommendation.vehicle != nil)
+        #expect(reopened.assignedVehicleEvaluation?.passesListedChecks == true)
+        #expect(!reopened.updateItem(
+            id: invalid.id, name: invalid.name, quantity: 1, stackability: .notStackable,
+            orientationPolicy: .keepUpright, restoreOriginalDimensions: true
+        ))
+        #expect(try harness.store.load().last?.heightMeters == 0.3)
+    }
+
+    @Test func unrepresentableLegacyLengthCanBeDisplayedForCorrection() throws {
+        let harness = try InventoryHarness()
+        var item = recoveryItem
+        item.lengthMeters = 1e100
+        try harness.store.save([item])
+        let model = AppModel(store: harness.store)
+        #expect(model.loadIfNeeded())
+        #expect(model.ignoredPackingItemCount == 1)
+        #expect(model.shareText(units: .inches).contains("Invalid length"))
+    }
+
     @Test func shareTextIncludesSummaryVehicleAndItemsInSelectedUnits() throws {
         let harness = try InventoryHarness()
         let model = AppModel(store: harness.store)
@@ -541,22 +604,22 @@ struct AppModelInventoryTests {
         #expect(metricShare.contains("Recommended vehicle: U-Haul cargo van"))
         #expect(metricShare.contains("- Moving box ×3: 60.0 cm × 40.0 cm × 40.0 cm (stack 3 high, can rotate)"))
 
-        // When a saved item has invalid dimensions and is excluded from planningSummary,
-        // shareText explicitly warns the recipient and tags the excluded item.
-        model.addItem(
-            name: "Zero-height corrupt item",
-            estimate: .init(lengthMeters: 0.5, widthMeters: 0.5, heightMeters: 0, confidence: .low, sampleCount: 0, frameCount: 0),
-            quantity: 1
-        )
-        let shareWithExcluded = model.shareText(units: .centimeters)
+        // New saves reject invalid dimensions. Simulate a pre-existing
+        // invalid record on disk to exercise the legacy warning path.
+        var corrupt = recoveryItem
+        corrupt.heightMeters = 0
+        try harness.store.save(model.items + [corrupt])
+        let reopened = AppModel(store: harness.store)
+        #expect(reopened.loadIfNeeded())
+        let shareWithExcluded = reopened.shareText(units: .centimeters)
         #expect(shareWithExcluded.contains("Warning: 1 saved item could not be included in totals because its dimensions are invalid."))
         #expect(shareWithExcluded.contains("[excluded from totals: invalid dimensions]"))
 
         // When only invalid items remain, shareText preserves the planner's no-usable-items reason
         // instead of claiming that none of the listed vehicle profiles fit.
-        model.deleteItems(at: IndexSet(integer: 0))
-        let onlyInvalidShare = model.shareText(units: .centimeters)
-        #expect(onlyInvalidShare.contains("Recommended vehicle: \(model.vehicleRecommendation.reason)"))
+        reopened.deleteItems(at: IndexSet(integer: 0))
+        let onlyInvalidShare = reopened.shareText(units: .centimeters)
+        #expect(onlyInvalidShare.contains("Recommended vehicle: \(reopened.vehicleRecommendation.reason)"))
         #expect(!onlyInvalidShare.contains("No listed vehicle is suitable"))
     }
 

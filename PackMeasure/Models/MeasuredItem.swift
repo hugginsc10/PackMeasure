@@ -7,6 +7,22 @@ struct OriginalItemDimensions: Codable, Hashable, Sendable {
 }
 
 struct MeasuredItem: Identifiable, Codable, Hashable, Sendable {
+    // Use the editor's 0.1 mm change tolerance as the minimum usable
+    // dimension. Accept a single rounding step at unit-conversion boundaries.
+    static let maximumDimensionInches = 480.0
+    static let dimensionRangeMeters = 0.0001.nextDown...(maximumDimensionInches * 0.0254).nextUp
+    static let dimensionGuidance = "Enter each dimension between 0.1 mm (about 0.004 in) and 40 ft (480 in)."
+
+    static func validDimensions(_ length: Double, _ width: Double, _ height: Double) -> Bool {
+        dimensionRangeMeters.contains(length)
+            && dimensionRangeMeters.contains(width)
+            && dimensionRangeMeters.contains(height)
+    }
+
+    var hasValidDimensions: Bool {
+        Self.validDimensions(lengthMeters, widthMeters, heightMeters)
+    }
+
     var id: UUID
     var name: String
     var lengthMeters: Double
@@ -60,7 +76,8 @@ struct MeasuredItem: Identifiable, Codable, Hashable, Sendable {
     }
 
     var packingItem: PackingItem? {
-        guard let dimensions = try? ItemDimensions(
+        // Keep invalid legacy entries editable without using them for a fit.
+        guard hasValidDimensions, let dimensions = try? ItemDimensions(
             lengthInches: MeasurementMath.inches(from: lengthMeters),
             widthInches: MeasurementMath.inches(from: widthMeters),
             heightInches: MeasurementMath.inches(from: heightMeters)
