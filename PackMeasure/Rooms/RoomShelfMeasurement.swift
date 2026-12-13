@@ -12,7 +12,7 @@ struct RoomCeilingHeight: Codable, Sendable {
 }
 
 enum RoomDimensionError: LocalizedError {
-    case invalidHeight, invalidShelf, invalidShelfBin, invalidDifference, invalidInput, wallReference, unevenShelf, upperPoint, outsideSelection
+    case invalidHeight, invalidShelf, invalidShelfBin, invalidDifference, invalidInput, wallReference, unevenShelf, upperPoint, outsideSelection, outsideBay
     var errorDescription: String? {
         switch self {
         case .invalidHeight: "Enter a ceiling height greater than zero and no more than 20 meters."
@@ -23,6 +23,7 @@ enum RoomDimensionError: LocalizedError {
         case .wallReference: "Capture two points at least 20 cm apart along the same straight back edge."
         case .unevenShelf: "The shelf points aren’t level. Aim at the top of the same shelf, including its front edge, then try again."
         case .outsideSelection: "Those points don’t enclose the locked shelf surface. Capture the left and right ends of its back edge and its front edge."
+        case .outsideBay: "Aim between the two ends of the selected shelf. Try this point again."
         case .upperPoint: "Aim at the underside directly above the front point. It must be above the shelf and within 15 cm horizontally of that point."
         }
     }
@@ -333,14 +334,20 @@ struct ShelfGeometry {
         }
         let axis = simd_normalize(edge)
         let normal = SIMD2<Float>(-axis.y, axis.x)
-        depth = abs(simd_dot(SIMD2(front.x - a.x, front.z - a.z), normal))
+        // Depth and the upper point's distance from the front alone cannot
+        // distinguish a neighboring bay at the same height.
+        let span = -Float(0.03)...(edgeLength + 0.03)
+        for point in points.dropFirst(3) {
+            let delta = SIMD2<Float>(point.x - a.x, point.z - a.z)
+            guard span.contains(simd_dot(delta, axis)) else { throw RoomDimensionError.outsideBay }
+        }
+        let frontDepth = simd_dot(SIMD2<Float>(front.x - a.x, front.z - a.z), normal)
+        depth = abs(frontDepth)
         if let selectedTop {
             guard [selectedTop.x, selectedTop.y, selectedTop.z].allSatisfy(\.isFinite), abs(selectedTop.y - front.y) <= 0.03 else { throw RoomDimensionError.unevenShelf }
             let delta = SIMD2<Float>(selectedTop.x - a.x, selectedTop.z - a.z)
-            let along = simd_dot(delta, axis)
-            let frontDepth = simd_dot(SIMD2<Float>(front.x - a.x, front.z - a.z), normal)
             let seedDepth = simd_dot(delta, normal) * (frontDepth >= 0 ? 1 : -1)
-            guard along >= -0.03, along <= edgeLength + 0.03,
+            guard span.contains(simd_dot(delta, axis)),
                   seedDepth >= -0.03, seedDepth <= depth + 0.03 else { throw RoomDimensionError.outsideSelection }
         }
         height = front.y - floor.y
