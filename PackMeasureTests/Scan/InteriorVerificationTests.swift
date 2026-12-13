@@ -92,6 +92,59 @@ struct InteriorVerificationTests {
         #expect(value.geometrySnapshot.acrossFirstEdgeMM == 300)
     }
 
+    @Test func obliqueEditReprojectsSpansAfterReloadWithoutRotatingTheSVG() throws {
+        var value = InteriorMeasurement(contours: [[
+            .init(x: 0, y: 0), .init(x: 300, y: 0), .init(x: 300, y: 200), .init(x: 0, y: 200)
+        ]], heightMM: 120, sideClearanceMM: 0)
+        value.preserveOriginalGeometry(source: .scanCapture, at: date)
+        value.applyVerification(try InteriorVerification(alongFirstEdgeMM: 301, acrossFirstEdgeMM: 199,
+                                                        source: "Tape", measuredAt: date))
+        value.contours[0][1].y = 40
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = InteriorStore(url: directory.appending(path: "interiors.json"))
+        try store.save([value])
+        let restored = try #require(store.load().first)
+        #expect(restored.originalGeometry?.geometry.alongFirstEdgeMM == 300)
+        #expect(restored.originalGeometry?.geometry.acrossFirstEdgeMM == 200)
+        #expect(restored.verification == value.verification)
+        #expect(restored.contours == value.contours)
+        let along = try #require(restored.geometrySnapshot.alongFirstEdgeMM)
+        let across = try #require(restored.geometrySnapshot.acrossFirstEdgeMM)
+        #expect(abs(along - 323.801114) < 0.000001)
+        #expect(abs(across - 198.245580) < 0.000001)
+        let svg = try restored.svg()
+        #expect(svg.contains(#"width="300.000mm" height="200.000mm" viewBox="0 0 300.000 200.000""#))
+        #expect(svg.contains("M0.000,0.000 L300.000,40.000 L300.000,200.000 L0.000,200.000 Z"))
+    }
+
+    @Test func insetUsesTheHighlightedEdgeEvenWhenItsWindingIsReversed() throws {
+        // The original first edge points up. Inset normalization starts on the hypotenuse.
+        let value = InteriorMeasurement(contours: [[
+            .init(x: 15, y: 20), .init(x: 15, y: 140), .init(x: 175, y: 20)
+        ]], heightMM: 120, sideClearanceMM: 2)
+        let snapshot = value.geometrySnapshot
+        #expect(snapshot.alongFirstEdgeMM == 120)
+        #expect(snapshot.acrossFirstEdgeMM == 160)
+        let inset = try #require(value.insertContours().first)
+        let spans = try #require(snapshot.firstEdgeSpans(of: inset))
+        #expect(abs(spans.alongMM - 114) < 0.000001)
+        #expect(abs(spans.acrossMM - 152) < 0.000001)
+    }
+
+    @Test func spansNeedAUsableFirstEdgeAndFiniteProjections() {
+        let p = InteriorPoint(x: 0, y: 0)
+        let q = InteriorPoint(x: 100, y: 0)
+        for points: [InteriorPoint] in [
+            [], [p], [p, q], [p, p, q], [p, .init(x: 0.5, y: 0), q],
+            [p, .init(x: .infinity, y: 0), q], [p, q, .init(x: 0, y: .nan)]
+        ] {
+            let snapshot = InteriorMeasurement(contours: [points], heightMM: 120).geometrySnapshot
+            #expect(snapshot.alongFirstEdgeMM == nil)
+            #expect(snapshot.acrossFirstEdgeMM == nil)
+        }
+    }
+
     @Test func firstPhysicalMeasurementDoesNotInheritAnEarlierPlanningOrFitDate() throws {
         let today = date.addingTimeInterval(86_400 * 30)
         let planning = try InteriorVerification(intendedInsertHeightMM: 80, measuredAt: date)

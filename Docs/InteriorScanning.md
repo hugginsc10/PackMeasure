@@ -260,9 +260,17 @@ before a full fitted insert.
 
 The compartment review includes **Verify dimensions** for independently measured
 reference spans, usable height, measurement source/date, and intended insert
-height. Reference spans use the same first-edge axes as the displayed outline;
-they are bounding spans, not proof that every concave edge or obstacle was
-measured. Values are stored in millimeters regardless of the entry unit.
+height. The app stores all measurements in millimeters regardless of the entry
+unit. Each outline's spans cover its full perimeter along and perpendicular
+to the edge from point 1 to point 2. The insert uses the current outline's
+edge, even if the inset calculation reverses the point order. Editing either
+endpoint can change those spans. The original baseline, physical notes and
+X/Y axes stay fixed. Recheck your tape measurements if the edge turns.
+
+The SVG uses the fixed X/Y axes at 1:1 millimeter scale. When the first edge
+slopes, the SVG page width and height can differ from the first-edge spans.
+Check a known dimension in CAD and print a thin test outline before the full
+insert. Check narrow sections and obstacles separately.
 
 Reference values are annotations. They do not resize the perimeter, move an
 obstacle, replace usable height, or change side/top clearance. Compare the
