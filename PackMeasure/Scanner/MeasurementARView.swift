@@ -2780,7 +2780,8 @@ struct MeasurementARView: UIViewRepresentable {
                     "PackMeasure couldn't verify the camera angle. Try a lower three-quarter view.",
                     requestID: capture.requestID,
                     measurementSeriesID: capture.measurementSeriesID,
-                    automaticAuthority: capture.automaticAuthority
+                    automaticAuthority: capture.automaticAuthority,
+                    postExtractionFailure: "missing_viewpoint"
                 )
                 return
             }
@@ -2790,7 +2791,8 @@ struct MeasurementARView: UIViewRepresentable {
                     "The camera calibration was unavailable for this photo. Hold steady and retake it.",
                     requestID: capture.requestID,
                     measurementSeriesID: capture.measurementSeriesID,
-                    automaticAuthority: capture.automaticAuthority
+                    automaticAuthority: capture.automaticAuthority,
+                    postExtractionFailure: "missing_camera_calibration"
                 )
                 return
             }
@@ -4030,6 +4032,7 @@ struct MeasurementARView: UIViewRepresentable {
             sessionEventSequence: Int? = nil,
             resetMeasurementSeries: Bool = false,
             automaticAuthority: AutomaticCaptureAuthority? = nil,
+            postExtractionFailure: StaticString? = nil,
             guidedLifecycleBoundary: GuidedBoxLifecycleBoundary? = nil
         ) {
             Task { @MainActor [weak self] in
@@ -4050,6 +4053,12 @@ struct MeasurementARView: UIViewRepresentable {
                         authority: automaticAuthority
                     )
                     if !cleared, !resetMeasurementSeries { return }
+                }
+                if let postExtractionFailure, let requestID, let measurementSeriesID {
+                    state.recordCaptureDiagnostic(
+                        requestID: requestID, seriesID: measurementSeriesID,
+                        decision: "post_extraction=retake reason=\(postExtractionFailure)"
+                    )
                 }
                 if previewLifecycle.measurementFinalized() == .pause {
                     arView?.session.pause()

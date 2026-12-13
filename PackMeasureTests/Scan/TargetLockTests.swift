@@ -655,6 +655,24 @@ struct TargetLockTests {
         )
     }
 
+    @Test
+    func ownershipDiagnosticsAreRelativeAndReportTheLimitingAxis() {
+        let validator = TargetSeriesOwnershipValidator()
+        for offset in [SIMD3<Float>.zero, [12.25, -3.5, 8.125]] {
+            let reference = TargetLockBounds(center: offset, halfExtents: [0.7, 0.4, 0.1], yawRadians: .pi / 4)
+            let normal = SIMD3<Float>(-sin(reference.yawRadians), 0, cos(reference.yawRadians))
+            for delta in [normal * 0.3, SIMD3<Float>(0, 0.9, 0)] {
+                let candidate = TargetLockBounds(center: offset + delta, halfExtents: reference.halfExtents,
+                                                 yawRadians: reference.yawRadians)
+                let diagnostic = validator.comparisonDiagnostic(
+                    candidate, selection: selectionContext(worldAnchor: candidate.center),
+                    reference: seriesReference(bounds: reference)
+                )
+                #expect(diagnostic == "tap_margin_mm=180 tap_slack_mm=80 min_overlap_mm=-100 required_overlap_gt_mm=30")
+            }
+        }
+    }
+
     private func seriesReference(
         bounds: TargetLockBounds
     ) -> TargetSeriesReference {

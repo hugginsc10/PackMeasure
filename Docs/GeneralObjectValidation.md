@@ -9,14 +9,27 @@ After a capture attempt, **Share scan diagnostics** in the scanner toolbar opens
 **Send diagnostics**. **Email report** prepares a message to the diagnostic inbox
 with a named text attachment; review it and tap Send. If Mail is unavailable,
 use **Share report** and **Copy email address** with another app or Files.
-The attachment preserves
-up to 12 recent frame extraction reports from this scanner session. It includes
+The attachment preserves up to 12 recent requests from this scanner session. It includes
 build, subject mode, request/series IDs, rejection code/details, sample count,
 region coverage, multiplicity route, and estimated dimensions. It contains no
 camera image or point cloud. The share sheet lets the user choose a destination;
 the app does not transmit automatically. Reports are session-local, so share
 before closing the scanner. A successful frame report is not proof that the
 multi-angle ownership/consensus checks accepted it or that its dimensions are accurate.
+
+Each automatic photo pairs frame extraction with its later decision under the
+same series and request numbers. A frame rejection such as F09 stops before
+that second stage. A missing decision gives no evidence of acceptance.
+The `post_extraction` field distinguishes a retained angle, a retake, a series
+restart recommendation and an accepted estimate. The reason identifies the
+check. Dimensions use length × width × height in millimeters.
+
+The tap margin includes the allowed slack. A negative margin means the
+candidate missed the selected point. The minimum overlap compares the
+candidate with Angle 1 along the vertical and four horizontal box axes.
+Negative overlap means a gap. The recorded reason reflects the unrounded
+comparison against the strict threshold. Rounded values can appear equal
+at the boundary. These fields omit world coordinates, camera pose and target IDs.
 
 See [Diagnostic email](Diagnostics.md) for delivery checks and report handling.
 
