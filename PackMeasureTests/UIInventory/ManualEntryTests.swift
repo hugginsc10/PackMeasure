@@ -77,6 +77,29 @@ struct ManualEntryTests {
         #expect(validationError(for: draft) == .nonPositiveDimensions)
     }
 
+    @Test func rejectsExtremePositiveDimensionsBeforeSavingInBothUnits() throws {
+        let harness = try ManualEntryInventoryHarness()
+        let model = AppModel(store: harness.store)
+        for unit in MeasurementInputUnit.allCases {
+            var draft = ManualEntryDraft(inputUnit: unit)
+            draft.lengthText = "12"
+            draft.widthText = "12"
+            draft.heightText = "0.000000000000000001"
+            #expect(validationError(for: draft) == .dimensionsTooSmall)
+            #expect(!draft.canSave)
+            #expect(draft.preview == nil)
+            #expect(throws: ManualEntryValidationError.self) { try draft.save(to: model) }
+        }
+        #expect(try harness.store.load().isEmpty)
+
+        var boundary = ManualEntryDraft(inputUnit: .centimeters)
+        boundary.lengthText = "12"
+        boundary.widthText = "12"
+        boundary.heightText = "0.01"
+        try boundary.save(to: model)
+        #expect(model.planningSummary.pieceCount == 1)
+    }
+
     @Test
     func rejectsImplausiblyLargeDimensionsAndInvalidCounts() {
         var draft = validDraft

@@ -18,7 +18,8 @@ enum MeasurementMath {
     }
 
     static func inchString(from meters: Double) -> String {
-        let roundedTotalInches = max(0, Int(inches(from: meters).rounded()))
+        guard let rounded = Int(exactly: inches(from: meters).rounded()) else { return "Invalid length" }
+        let roundedTotalInches = max(0, rounded)
         let wholeFeet = roundedTotalInches / 12
         let remainingInches = roundedTotalInches % 12
         return "\(wholeFeet) ft \(remainingInches) in"

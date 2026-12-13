@@ -84,6 +84,23 @@ final class PackingPlannerTests: XCTestCase {
         XCTAssertEqual(summary.requiredCubicFeet, 22, accuracy: 0.000_001)
     }
 
+    func testExtremeStackRatiosNeverExceedDeclaredLayersOrRequireIntegerConversion() throws {
+        let van = try XCTUnwrap(PackingVehicleCatalog.conservativeMovingFleet().first { $0.id == "cargo-van" })
+        let planner = PackingPlanner()
+        for height in [1e-18, Double.leastNonzeroMagnitude] {
+            var item = try PackingItem(
+                name: "Flat box",
+                dimensions: ItemDimensions(lengthInches: 12, widthInches: 12, heightInches: height),
+                quantity: 5
+            )
+            XCTAssertEqual(planner.summary(for: [item], in: van).stackAdjustedFootprintSquareFeet, 5)
+            item.stackability = .stackable(maxLayers: 2)
+            XCTAssertEqual(planner.summary(for: [item], in: van).stackAdjustedFootprintSquareFeet, 3)
+            item.stackability = .stackable(maxLayers: .max)
+            XCTAssertEqual(planner.summary(for: [item], in: van).stackAdjustedFootprintSquareFeet, 1)
+        }
+    }
+
     func testNonStackableQuantityUsesOneFloorPositionPerPiece() throws {
         let planner = PackingPlanner(
             policy: try PackingPolicy(packingAllowanceFraction: 0.10)

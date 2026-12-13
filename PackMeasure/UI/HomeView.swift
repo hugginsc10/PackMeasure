@@ -456,9 +456,15 @@ private struct ItemRow: View {
             .font(.caption)
             .foregroundStyle(.secondary)
 
-            Text(SavedMeasurementCopy.qualitySummary(for: item))
-                .font(.caption2)
-                .foregroundStyle(item.confidence == .low ? .orange : .secondary)
+            if item.hasValidDimensions {
+                Text(SavedMeasurementCopy.qualitySummary(for: item))
+                    .font(.caption2)
+                    .foregroundStyle(item.confidence == .low ? .orange : .secondary)
+            } else {
+                Label("Excluded from totals. Edit dimensions to include this item.", systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
         }
         .padding(.vertical, 3)
     }
@@ -596,6 +602,7 @@ private struct ItemPackingEditorView: View {
                             heightText = formattedValue(original.heightMeters, unit: unit)
                             restoringOriginalDimensions = true
                         }
+                        .disabled(!MeasuredItem.validDimensions(original.lengthMeters, original.widthMeters, original.heightMeters))
                         .accessibilityIdentifier("item-restore-original-dimensions")
                     }
                     Toggle("Edit dimensions", isOn: $editingDimensions)
@@ -721,7 +728,7 @@ private struct ItemPackingEditorView: View {
         ) {
             dismiss()
         } else {
-            saveError = appModel.bannerMessage ?? "Enter valid dimensions within 40 ft (480 in) and try saving again."
+            saveError = appModel.bannerMessage ?? MeasuredItem.dimensionGuidance
             appModel.bannerMessage = nil
         }
     }
