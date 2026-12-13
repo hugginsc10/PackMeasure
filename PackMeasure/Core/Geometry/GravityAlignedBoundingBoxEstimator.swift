@@ -86,12 +86,13 @@ struct GravityAlignedBoundingBoxEstimator: Sendable {
         }
 
         var recoveredGroundPlane = false
-        if hasGroundPlaneContamination(in: projections) {
-            guard let recovery = recoverGroundContaminatedObject(
-                from: inlierPoints,
-                contaminatedProjections: projections
-            ) else {
-                throw BoundingBoxEstimationError.groundPlaneContamination
+        if let issue = groundPlaneIssue(in: projections) {
+            guard issue == .groundPlaneContamination,
+                  let recovery = recoverGroundContaminatedObject(
+                      from: inlierPoints,
+                      contaminatedProjections: projections
+                  ) else {
+                throw issue
             }
             measurementPCA = recovery.pca
             measurementPoints = recovery.points
@@ -242,10 +243,10 @@ struct GravityAlignedBoundingBoxEstimator: Sendable {
     /// trimming. Detect it by comparing the lowest horizontal slice with the
     /// raised object body: a real box keeps roughly the same footprint, while
     /// leaked ground points expand only the base.
-    private func hasGroundPlaneContamination(in projections: Projections) -> Bool {
+    private func groundPlaneIssue(in projections: Projections) -> BoundingBoxEstimationError? {
         guard let minimumY = projections.vertical.min(),
               let maximumY = projections.vertical.max() else {
-            return false
+            return nil
         }
 
         let height = maximumY - minimumY
@@ -272,7 +273,7 @@ struct GravityAlignedBoundingBoxEstimator: Sendable {
         let minimumSliceSupport = max(8, configuration.minimumPointCount)
         guard baseFirst.count >= minimumSliceSupport,
               bodyFirst.count >= minimumSliceSupport else {
-            return false
+            return nil
         }
 
         let baseLength = centralSpan(baseFirst)
@@ -281,7 +282,7 @@ struct GravityAlignedBoundingBoxEstimator: Sendable {
         let bodyWidth = centralSpan(bodySecond)
         guard bodyLength >= configuration.minimumDimensionMeters,
               bodyWidth >= configuration.minimumDimensionMeters else {
-            return false
+            return nil
         }
 
         let baseArea = baseLength * baseWidth
@@ -290,7 +291,7 @@ struct GravityAlignedBoundingBoxEstimator: Sendable {
             || baseWidth > bodyWidth * 1.20
             || baseArea > bodyArea * 1.30
         if baseExpandsBeyondBody {
-            return true
+            return .groundPlaneContamination
         }
 
         // A floor joined to two walls can span the whole footprint at every
@@ -299,15 +300,15 @@ struct GravityAlignedBoundingBoxEstimator: Sendable {
         let baseMatchesBody = baseLength >= bodyLength * 0.80
             && baseWidth >= bodyWidth * 0.80
         guard baseMatchesBody else {
-            return false
+            return nil
         }
 
         let firstBoundaryBalance = opposingBoundaryBalance(bodyFirst)
         let secondBoundaryBalance = opposingBoundaryBalance(bodySecond)
         guard firstBoundaryBalance < 0.15, secondBoundaryBalance < 0.15 else {
-            return false
+            return nil
         }
-        return !hasVisibleTop(
+        return cornerSurfaceIssue(
             in: projections,
             bottom: minimumY,
             top: maximumY,
@@ -318,12 +319,12 @@ struct GravityAlignedBoundingBoxEstimator: Sendable {
     /// Side walls contribute points near the top edge, but cannot fill the
     /// middle of the lid. Require support across all four interior quadrants
     /// and reject a similarly filled floor even if a raised patch is present.
-    private func hasVisibleTop(
+    private func cornerSurfaceIssue(
         in projections: Projections,
         bottom: Double,
         top: Double,
         band: Double
-    ) -> Bool {
+    ) -> BoundingBoxEstimationError? {
         let first = AxisBounds(values: projections.first)
         let second = AxisBounds(values: projections.second)
         var topSupport = [Int](repeating: 0, count: 4)
@@ -346,8 +347,13 @@ struct GravityAlignedBoundingBoxEstimator: Sendable {
         // At least 1% of the cloud in the central 60% × 60% of the lid,
         // spread over the four quarters. A handful of hits cannot clear a wall.
         let requiredPerQuadrant = max(4, (projections.vertical.count + 399) / 400)
-        return topSupport.allSatisfy { $0 >= requiredPerQuadrant }
-            && floorSupport < requiredPerQuadrant
+        if floorSupport >= requiredPerQuadrant { return .groundPlaneContamination }
+        // With neither a floor nor a clear lid, the two sides alone are
+        // ambiguous. Ask for more evidence before attempting a floor crop.
+        guard topSupport.allSatisfy({ $0 >= requiredPerQuadrant }) else {
+            return .insufficientTopCoverage
+        }
+        return nil
     }
 
     private func centralSpan(_ values: [Double]) -> Double {
@@ -493,7 +499,7 @@ struct GravityAlignedBoundingBoxEstimator: Sendable {
 
         guard recoveredPoints.count >= minimumComponentSupport,
               let recovered = try? fitPointCloud(recoveredPoints),
-              !hasGroundPlaneContamination(in: recovered.projections) else {
+              groundPlaneIssue(in: recovered.projections) == nil else {
             return nil
         }
         return recovered

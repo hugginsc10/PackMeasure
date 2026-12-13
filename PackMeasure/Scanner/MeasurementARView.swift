@@ -910,6 +910,8 @@ struct MeasurementARView: UIViewRepresentable {
                 "The photo did not contain enough box depth. Tap a solid face, hold steady, and retake it."
             case .geometry(.groundPlaneContamination):
                 "Too much floor entered the photo. Show less floor and keep every box edge inside the camera view."
+            case .geometry(.insufficientTopCoverage):
+                "We couldn't see enough of the top. Keep the item still and retake the photo from higher up with all edges in view."
             case .geometry:
                 "The object could not be measured reliably from this photo. Try a clearer three-quarter angle."
             }

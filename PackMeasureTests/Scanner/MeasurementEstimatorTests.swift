@@ -1797,6 +1797,16 @@ struct MeasurementEstimatorTests {
     }
 
     @Test
+    func grazingViewsWithoutFloorEvidenceRequestMoreOfTheTop() throws {
+        let expected = MeasurementCaptureEvidenceOutcome.failure(.geometry(.insufficientTopCoverage))
+        for rise: Float in [0.27, 0.30, 0.36] {
+            let view = try firstHitBoxView(yawDegrees: 45, rise: rise)
+            let result = MeasurementEstimator.captureEvidenceOutcome(from: view.points, frameCount: 1)
+            #expect(result == expected)
+        }
+    }
+
+    @Test
     func acceptsOneContributingDepthFrameForPhotoCapture() throws {
         let points = boxSurfacePoints(
             length: 0.8,
