@@ -72,6 +72,7 @@ final class RoomMeasurementTests: XCTestCase {
         try store.save(first)
         try store.save(second)
         let loaded = try store.load()
+        XCTAssertTrue(loaded.failures.isEmpty)
         XCTAssertEqual(loaded.map(\.id), [second.id, first.id])
         XCTAssertEqual(loaded.map(\.name), ["Office", "Bedroom"])
         XCTAssertEqual(loaded[1].spanWidth, 3, accuracy: 0.001)
@@ -79,13 +80,74 @@ final class RoomMeasurementTests: XCTestCase {
         XCTAssertEqual(try store.load().map(\.id), [second.id])
     }
 
-    func testCorruptRoomFileSurfacesAnError() throws {
+    func testCorruptFileLeavesHealthyRoomsSortedAndPreservesEveryFileOnRetry() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = RoomScanStore(directory: directory)
-        try store.save(MeasuredRoom(walls: rectangle()))
-        try Data("invalid".utf8).write(to: directory.appendingPathComponent("broken.json"))
+        let older = try MeasuredRoom(walls: rectangle(), date: Date(timeIntervalSince1970: 1))
+        let newer = try MeasuredRoom(walls: rectangle(), date: Date(timeIntervalSince1970: 2))
+        try store.save(older)
+        try store.save(newer)
+        let broken = directory.appendingPathComponent("broken.json")
+        try Data("{}".utf8).write(to: broken)
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let original = try files.map { try Data(contentsOf: $0) }
+        for _ in 0..<2 {
+            let result = try store.load()
+            XCTAssertEqual(result.map(\.id), [newer.id, older.id])
+            XCTAssertEqual(result.failures.map(\.filename), ["broken.json"])
+            XCTAssertTrue(result.failures.first?.error is DecodingError)
+            XCTAssertEqual(try files.map { try Data(contentsOf: $0) }, original)
+        }
+    }
+
+    func testAllUnreadableRoomsRemainDistinctFromAnEmptyFolderAndRecoverOnReload() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = RoomScanStore(directory: directory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data("ignore".utf8).write(to: directory.appendingPathComponent("notes.txt"))
+        XCTAssertTrue(try store.load().failures.isEmpty)
+
+        let first = try MeasuredRoom(walls: rectangle())
+        let second = try MeasuredRoom(walls: rectangle())
+        let urls = [first, second].map { directory.appendingPathComponent("\($0.id).json") }
+        try Data("invalid".utf8).write(to: urls[0])
+        try Data("{}".utf8).write(to: urls[1])
+        let unreadable = try store.load()
+        XCTAssertTrue(unreadable.isEmpty)
+        XCTAssertEqual(unreadable.failures.map(\.filename), urls.map(\.lastPathComponent).sorted())
+        XCTAssertEqual(try Data(contentsOf: urls[0]), Data("invalid".utf8))
+        XCTAssertEqual(try Data(contentsOf: urls[1]), Data("{}".utf8))
+
+        // Simulate restoring the originals from a backup.
+        try JSONEncoder().encode(first).write(to: urls[0])
+        try JSONEncoder().encode(second).write(to: urls[1])
+        let restored = try store.load()
+        XCTAssertTrue(restored.failures.isEmpty)
+        XCTAssertEqual(Set(restored.map(\.id)), [first.id, second.id])
+    }
+
+    func testDirectoryFailureStillSurfacesAnError() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = RoomScanStore(directory: directory)
+        try Data("not a directory".utf8).write(to: directory)
         XCTAssertThrowsError(try store.load())
+    }
+
+    func testReadFailureDoesNotHideOtherRooms() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = RoomScanStore(directory: directory)
+        let room = try MeasuredRoom(walls: rectangle())
+        try store.save(room)
+        let unreadable = directory.appendingPathComponent("unreadable.json", isDirectory: true)
+        try FileManager.default.createDirectory(at: unreadable, withIntermediateDirectories: false)
+        let result = try store.load()
+        XCTAssertEqual(result.map(\.id), [room.id])
+        XCTAssertEqual(result.failures.map(\.filename), ["unreadable.json"])
+        XCTAssertTrue(result.failures.first?.error is CocoaError)
     }
 
     private func rectangle(yaw: Float = 0) -> [MeasuredRoom.Wall] {
