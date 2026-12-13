@@ -347,9 +347,7 @@ struct PackingPlanner: Sendable {
         }
 
         if let interior = vehicle.interiorDimensions {
-            let cargoBayDescription = spec.interiorProvenance == .catalog
-                ? "catalog cargo bay"
-                : "measured cargo bay"
+            let cargoBayDescription = "\(spec.interiorProvenance.dimensionDescription) cargo bay"
             for candidate in items where !item(candidate, fitsInside: interior) {
                 let itemName = displayName(for: candidate)
                 failures.append(
@@ -363,9 +361,7 @@ struct PackingPlanner: Sendable {
         }
 
         if let door = vehicle.rearDoorOpening {
-            let doorDescription = spec.doorProvenance == .catalog
-                ? "catalog rear door"
-                : "measured rear door"
+            let doorDescription = "\(spec.doorProvenance.dimensionDescription) rear door"
             for candidate in items where !item(candidate, fitsThrough: door) {
                 let itemName = displayName(for: candidate)
                 failures.append(

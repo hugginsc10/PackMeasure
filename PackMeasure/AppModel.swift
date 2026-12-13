@@ -235,7 +235,7 @@ final class AppModel {
             lines.append("Recommended vehicle: \(PackingMeasurementCopy.recommendation(recommendation, units: units))")
         }
         if let evaluation = assignedVehicleEvaluation {
-            lines.append("Assigned vehicle: \(evaluation.spec.name) (\(evaluation.spec.interiorProvenance.title), rear door: \(evaluation.spec.doorProvenance.title))")
+            lines.append("Assigned vehicle: \(evaluation.spec.name) (\(evaluation.spec.interiorSourceLabel), rear door: \(evaluation.spec.doorSourceLabel))")
             lines.append("Assigned vehicle status: \(evaluation.headline)")
         }
         if ignoredPackingItemCount > 0 {

@@ -749,13 +749,13 @@ private struct AssignedVehicleEvaluationView: View {
 
             if let interior = evaluation.spec.interiorDimensions {
                 DetailLine(
-                    title: "Interior (\(evaluation.spec.interiorProvenance.title))",
+                    title: "Interior (\(evaluation.spec.interiorSourceLabel))",
                     value: dimensionString(interior)
                 )
                 .accessibilityIdentifier("assigned-vehicle-interior-provenance")
             } else {
                 DetailLine(
-                    title: "Interior (\(evaluation.spec.interiorProvenance.title))",
+                    title: "Interior (\(evaluation.spec.interiorSourceLabel))",
                     value: "Unmeasured"
                 )
                 .accessibilityIdentifier("assigned-vehicle-interior-provenance")
@@ -763,7 +763,7 @@ private struct AssignedVehicleEvaluationView: View {
 
             if let door = evaluation.spec.rearDoorOpening {
                 DetailLine(
-                    title: "Rear door (\(evaluation.spec.doorProvenance.title))",
+                    title: "Rear door (\(evaluation.spec.doorSourceLabel))",
                     value: [door.widthInches, door.heightInches]
                         .map { preferences.units.length(meters: $0 * 0.0254) }
                         .joined(separator: " × ")
@@ -771,7 +771,7 @@ private struct AssignedVehicleEvaluationView: View {
                 .accessibilityIdentifier("assigned-vehicle-door-provenance")
             } else {
                 DetailLine(
-                    title: "Rear door (\(evaluation.spec.doorProvenance.title))",
+                    title: "Rear door (\(evaluation.spec.doorSourceLabel))",
                     value: "Unmeasured"
                 )
                 .accessibilityIdentifier("assigned-vehicle-door-provenance")
@@ -785,6 +785,13 @@ private struct AssignedVehicleEvaluationView: View {
                 title: "Usable volume",
                 value: "\(preferences.units.volumeFromCubicFeet(evaluation.summary.requiredCubicFeet)) of \(preferences.units.volumeFromCubicFeet(evaluation.vehicle.usableCargoVolumeCubicFeet))"
             )
+
+            if let limit = evaluation.spec.catalogCargoVolumeCubicFeet, evaluation.spec.interiorProvenance != .catalog {
+                DetailLine(
+                    title: "Catalog volume limit",
+                    value: preferences.units.volumeFromCubicFeet(limit)
+                )
+            }
 
             if !evaluation.rejections.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
@@ -817,89 +824,126 @@ private struct AssignedVehicleEvaluationView: View {
     }
 }
 
+struct AssignedVehicleDraft {
+    private let original: AssignedVehicleSpec?
+    private(set) var inputUnit: MeasurementInputUnit
+    var name: String
+    var interiorLengthText: String
+    var interiorWidthText: String
+    var interiorHeightText: String
+    var doorMeasured: Bool
+    var doorWidthText: String
+    var doorHeightText: String
+
+    init(existing: AssignedVehicleSpec? = nil, unit: MeasurementInputUnit = .inches) {
+        original = existing
+        inputUnit = unit
+        name = existing?.name ?? ""
+        func text(_ inches: Double?) -> String {
+            guard let inches else { return "" }
+            return Self.format(MeasurementInputUnit.inches.converted(value: inches, to: unit))
+        }
+        interiorLengthText = text(existing?.interiorDimensions?.lengthInches)
+        interiorWidthText = text(existing?.interiorDimensions?.widthInches)
+        interiorHeightText = text(existing?.interiorDimensions?.heightInches)
+        doorMeasured = existing == nil || existing?.rearDoorOpening != nil
+        doorWidthText = text(existing?.rearDoorOpening?.widthInches)
+        doorHeightText = text(existing?.rearDoorOpening?.heightInches)
+    }
+
+    mutating func changeInputUnit(to unit: MeasurementInputUnit) {
+        guard unit != inputUnit else { return }
+        let oldUnit = inputUnit
+        func convert(_ text: String) -> String {
+            guard let value = Self.number(text) else { return text }
+            let converted = oldUnit.converted(value: value, to: unit)
+            return converted.isFinite ? Self.format(converted) : text
+        }
+        interiorLengthText = convert(interiorLengthText)
+        interiorWidthText = convert(interiorWidthText)
+        interiorHeightText = convert(interiorHeightText)
+        doorWidthText = convert(doorWidthText)
+        doorHeightText = convert(doorHeightText)
+        inputUnit = unit
+    }
+
+    private static func format(_ value: Double) -> String {
+        String(format: "%.15g", locale: Locale(identifier: "en_US_POSIX"), value)
+    }
+
+    private static func number(_ text: String) -> Double? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = Double(trimmed.replacingOccurrences(of: ",", with: ".")),
+              value.isFinite else { return nil }
+        return value
+    }
+
+    private func inches(_ text: String, saved: Double?, catalog: Double?) -> Double? {
+        guard let number = Self.number(text), number > 0 else { return nil }
+        let value = inputUnit == .inches ? number : inputUnit.converted(value: number, to: .inches)
+        // Undo only rounding from the 15-digit editor and unit conversions.
+        // Keep the exact prior inches for both unchanged and reverted fields.
+        for reference in [saved, catalog, ManualEntryDraft.maximumDimensionInches].compactMap({ $0 })
+            where abs(value - reference) <= 1e-10 {
+            return reference
+        }
+        return value
+    }
+
+    enum ValidationError: LocalizedError {
+        case interior(MeasurementInputUnit), door, tooLarge
+
+        var errorDescription: String? {
+            switch self {
+            case .interior(let unit):
+                "Enter positive interior length, width, and height in \(unit.title.lowercased())."
+            case .door:
+                "Enter positive rear-door width and height, or turn off Rear door opening measured."
+            case .tooLarge:
+                "Enter vehicle dimensions within 40 ft (480 in)."
+            }
+        }
+    }
+
+    func validatedSpec() throws -> AssignedVehicleSpec {
+        let saved = original?.interiorDimensions
+        let catalog = original?.catalogInterior
+        guard let length = inches(interiorLengthText, saved: saved?.lengthInches, catalog: catalog?.lengthInches),
+              let width = inches(interiorWidthText, saved: saved?.widthInches, catalog: catalog?.widthInches),
+              let height = inches(interiorHeightText, saved: saved?.heightInches, catalog: catalog?.heightInches)
+        else { throw ValidationError.interior(inputUnit) }
+        guard max(length, width, height) <= ManualEntryDraft.maximumDimensionInches else {
+            throw ValidationError.tooLarge
+        }
+        let interior = try ItemDimensions(lengthInches: length, widthInches: width, heightInches: height)
+        guard interior.cubicFeet > 0 else { throw ValidationError.interior(inputUnit) }
+        var door: DoorOpening?
+        if doorMeasured {
+            let saved = original?.rearDoorOpening
+            let catalog = original?.catalogDoor
+            guard let width = inches(doorWidthText, saved: saved?.widthInches, catalog: catalog?.widthInches),
+                  let height = inches(doorHeightText, saved: saved?.heightInches, catalog: catalog?.heightInches)
+            else { throw ValidationError.door }
+            guard max(width, height) <= ManualEntryDraft.maximumDimensionInches else {
+                throw ValidationError.tooLarge
+            }
+            door = try DoorOpening(widthInches: width, heightInches: height)
+        }
+
+        return original?.edited(name: name, interior: interior, door: door)
+            ?? AssignedVehicleSpec(name: name, interiorDimensions: interior, rearDoorOpening: door)
+    }
+}
+
 private struct AssignedVehicleEditorView: View {
     @Environment(AppModel.self) private var appModel
-    @Environment(AppPreferences.self) private var preferences
     @Environment(\.dismiss) private var dismiss
 
-    @State private var name: String
-    @State private var inputUnit: MeasurementInputUnit
-    @State private var interiorLengthText: String
-    @State private var interiorWidthText: String
-    @State private var interiorHeightText: String
-    @State private var doorMeasured: Bool
-    @State private var doorWidthText: String
-    @State private var doorHeightText: String
-    @State private var catalogInteriorDimensions: ItemDimensions?
-    @State private var catalogInteriorSnapshot: [String]?
-    @State private var catalogCargoVolumeCubicFeet: Double?
-    @State private var catalogDoorOpening: DoorOpening?
-    @State private var catalogDoorSnapshot: [String]?
+    @State private var draft: AssignedVehicleDraft
     @State private var validationMessage: String?
 
     init(existing: AssignedVehicleSpec?) {
-        let defaultUnit: MeasurementInputUnit = .inches
-        _inputUnit = State(initialValue: defaultUnit)
-        if let existing {
-            _name = State(initialValue: existing.name)
-            if let interior = existing.interiorDimensions {
-                let l = Self.formatInches(interior.lengthInches, unit: defaultUnit)
-                let w = Self.formatInches(interior.widthInches, unit: defaultUnit)
-                let h = Self.formatInches(interior.heightInches, unit: defaultUnit)
-                _interiorLengthText = State(initialValue: l)
-                _interiorWidthText = State(initialValue: w)
-                _interiorHeightText = State(initialValue: h)
-                if existing.interiorProvenance == .catalog {
-                    _catalogInteriorDimensions = State(initialValue: interior)
-                    _catalogInteriorSnapshot = State(initialValue: [l, w, h])
-                    _catalogCargoVolumeCubicFeet = State(initialValue: existing.catalogCargoVolumeCubicFeet)
-                } else {
-                    _catalogInteriorDimensions = State(initialValue: nil)
-                    _catalogInteriorSnapshot = State(initialValue: nil)
-                    _catalogCargoVolumeCubicFeet = State(initialValue: nil)
-                }
-            } else {
-                _interiorLengthText = State(initialValue: "")
-                _interiorWidthText = State(initialValue: "")
-                _interiorHeightText = State(initialValue: "")
-                _catalogInteriorDimensions = State(initialValue: nil)
-                _catalogInteriorSnapshot = State(initialValue: nil)
-                _catalogCargoVolumeCubicFeet = State(initialValue: nil)
-            }
-            if let door = existing.rearDoorOpening {
-                let dw = Self.formatInches(door.widthInches, unit: defaultUnit)
-                let dh = Self.formatInches(door.heightInches, unit: defaultUnit)
-                _doorMeasured = State(initialValue: true)
-                _doorWidthText = State(initialValue: dw)
-                _doorHeightText = State(initialValue: dh)
-                if existing.doorProvenance == .catalog {
-                    _catalogDoorOpening = State(initialValue: door)
-                    _catalogDoorSnapshot = State(initialValue: [dw, dh])
-                } else {
-                    _catalogDoorOpening = State(initialValue: nil)
-                    _catalogDoorSnapshot = State(initialValue: nil)
-                }
-            } else {
-                _doorMeasured = State(initialValue: false)
-                _doorWidthText = State(initialValue: "")
-                _doorHeightText = State(initialValue: "")
-                _catalogDoorOpening = State(initialValue: nil)
-                _catalogDoorSnapshot = State(initialValue: nil)
-            }
-        } else {
-            _name = State(initialValue: "")
-            _interiorLengthText = State(initialValue: "")
-            _interiorWidthText = State(initialValue: "")
-            _interiorHeightText = State(initialValue: "")
-            _doorMeasured = State(initialValue: true)
-            _doorWidthText = State(initialValue: "")
-            _doorHeightText = State(initialValue: "")
-            _catalogInteriorDimensions = State(initialValue: nil)
-            _catalogInteriorSnapshot = State(initialValue: nil)
-            _catalogCargoVolumeCubicFeet = State(initialValue: nil)
-            _catalogDoorOpening = State(initialValue: nil)
-            _catalogDoorSnapshot = State(initialValue: nil)
-        }
+        _draft = State(initialValue: AssignedVehicleDraft(existing: existing))
     }
 
     var body: some View {
@@ -911,7 +955,7 @@ private struct AssignedVehicleEditorView: View {
                             ForEach(PackingVehicleCatalog.conservativeMovingFleet(loadMix: appModel.loadMix)) { profile in
                                 if profile.interiorDimensions != nil {
                                     Button(profile.name) {
-                                        applyCatalogProfile(profile)
+                                        draft = AssignedVehicleDraft(existing: .fromCatalog(profile), unit: draft.inputUnit)
                                     }
                                 }
                             }
@@ -920,14 +964,14 @@ private struct AssignedVehicleEditorView: View {
                         }
                         .accessibilityIdentifier("assigned-vehicle-catalog-menu")
 
-                        TextField("Vehicle name (e.g., Rented 10' box truck)", text: $name)
+                        TextField("Vehicle name (e.g., Rented 10' box truck)", text: $draft.name)
                             .accessibilityIdentifier("assigned-vehicle-name-field")
 
                         Picker(
                             "Input unit",
                             selection: Binding(
-                                get: { inputUnit },
-                                set: { changeInputUnit(to: $0) }
+                                get: { draft.inputUnit },
+                                set: { draft.changeInputUnit(to: $0) }
                             )
                         ) {
                             ForEach(MeasurementInputUnit.allCases, id: \.self) { unit in
@@ -941,17 +985,17 @@ private struct AssignedVehicleEditorView: View {
                     }
 
                     Section("Inside cargo bay") {
-                        dimensionField("Length", text: $interiorLengthText, identifier: "assigned-vehicle-interior-length")
-                        dimensionField("Width", text: $interiorWidthText, identifier: "assigned-vehicle-interior-width")
-                        dimensionField("Height", text: $interiorHeightText, identifier: "assigned-vehicle-interior-height")
+                        dimensionField("Length", text: $draft.interiorLengthText, identifier: "assigned-vehicle-interior-length")
+                        dimensionField("Width", text: $draft.interiorWidthText, identifier: "assigned-vehicle-interior-width")
+                        dimensionField("Height", text: $draft.interiorHeightText, identifier: "assigned-vehicle-interior-height")
                     }
 
                     Section {
-                        Toggle("Rear door opening measured", isOn: $doorMeasured)
+                        Toggle("Rear door opening measured", isOn: $draft.doorMeasured)
                             .accessibilityIdentifier("assigned-vehicle-door-measured")
-                        if doorMeasured {
-                            dimensionField("Opening width", text: $doorWidthText, identifier: "assigned-vehicle-door-width")
-                            dimensionField("Opening height", text: $doorHeightText, identifier: "assigned-vehicle-door-height")
+                        if draft.doorMeasured {
+                            dimensionField("Opening width", text: $draft.doorWidthText, identifier: "assigned-vehicle-door-width")
+                            dimensionField("Opening height", text: $draft.doorHeightText, identifier: "assigned-vehicle-door-height")
                         }
                     } header: {
                         Text("Rear door opening")
@@ -1000,223 +1044,25 @@ private struct AssignedVehicleEditorView: View {
                     .keyboardType(.decimalPad)
                     .multilineTextAlignment(.trailing)
                     .frame(minWidth: 80)
-                    .accessibilityLabel("\(title) in \(inputUnit.title.lowercased())")
+                    .accessibilityLabel("\(title) in \(draft.inputUnit.title.lowercased())")
                     .accessibilityIdentifier(identifier)
-                Text(inputUnit.symbol)
+                Text(draft.inputUnit.symbol)
                     .foregroundStyle(.secondary)
             }
         }
     }
 
-    private func applyCatalogProfile(_ profile: PackingVehicleProfile) {
-        let spec = AssignedVehicleSpec.fromCatalog(profile)
-        name = spec.name
-        if let interior = spec.interiorDimensions {
-            let l = Self.formatInches(interior.lengthInches, unit: inputUnit)
-            let w = Self.formatInches(interior.widthInches, unit: inputUnit)
-            let h = Self.formatInches(interior.heightInches, unit: inputUnit)
-            interiorLengthText = l
-            interiorWidthText = w
-            interiorHeightText = h
-            catalogInteriorDimensions = interior
-            catalogInteriorSnapshot = [l, w, h]
-            catalogCargoVolumeCubicFeet = spec.catalogCargoVolumeCubicFeet
-        }
-        if let door = spec.rearDoorOpening {
-            let dw = Self.formatInches(door.widthInches, unit: inputUnit)
-            let dh = Self.formatInches(door.heightInches, unit: inputUnit)
-            doorMeasured = true
-            doorWidthText = dw
-            doorHeightText = dh
-            catalogDoorOpening = door
-            catalogDoorSnapshot = [dw, dh]
-        } else {
-            doorMeasured = false
-            doorWidthText = ""
-            doorHeightText = ""
-            catalogDoorOpening = nil
-            catalogDoorSnapshot = nil
-        }
-    }
-
-    private func changeInputUnit(to newUnit: MeasurementInputUnit) {
-        guard newUnit != inputUnit else { return }
-        let oldUnit = inputUnit
-
-        let trimmedInterior = [
-            interiorLengthText.trimmingCharacters(in: .whitespacesAndNewlines),
-            interiorWidthText.trimmingCharacters(in: .whitespacesAndNewlines),
-            interiorHeightText.trimmingCharacters(in: .whitespacesAndNewlines)
-        ]
-        if let catalogInteriorDimensions,
-           let snapshot = catalogInteriorSnapshot {
-            let newL = Self.formatInches(catalogInteriorDimensions.lengthInches, unit: newUnit)
-            let newW = Self.formatInches(catalogInteriorDimensions.widthInches, unit: newUnit)
-            let newH = Self.formatInches(catalogInteriorDimensions.heightInches, unit: newUnit)
-            interiorLengthText = trimmedInterior[0] == snapshot[0]
-                ? newL
-                : Self.convertedText(interiorLengthText, from: oldUnit, to: newUnit)
-            interiorWidthText = trimmedInterior[1] == snapshot[1]
-                ? newW
-                : Self.convertedText(interiorWidthText, from: oldUnit, to: newUnit)
-            interiorHeightText = trimmedInterior[2] == snapshot[2]
-                ? newH
-                : Self.convertedText(interiorHeightText, from: oldUnit, to: newUnit)
-            catalogInteriorSnapshot = [newL, newW, newH]
-        } else {
-            interiorLengthText = Self.convertedText(interiorLengthText, from: oldUnit, to: newUnit)
-            interiorWidthText = Self.convertedText(interiorWidthText, from: oldUnit, to: newUnit)
-            interiorHeightText = Self.convertedText(interiorHeightText, from: oldUnit, to: newUnit)
-        }
-
-        let trimmedDoor = [
-            doorWidthText.trimmingCharacters(in: .whitespacesAndNewlines),
-            doorHeightText.trimmingCharacters(in: .whitespacesAndNewlines)
-        ]
-        if let catalogDoorOpening,
-           let snapshot = catalogDoorSnapshot {
-            let newDW = Self.formatInches(catalogDoorOpening.widthInches, unit: newUnit)
-            let newDH = Self.formatInches(catalogDoorOpening.heightInches, unit: newUnit)
-            doorWidthText = trimmedDoor[0] == snapshot[0]
-                ? newDW
-                : Self.convertedText(doorWidthText, from: oldUnit, to: newUnit)
-            doorHeightText = trimmedDoor[1] == snapshot[1]
-                ? newDH
-                : Self.convertedText(doorHeightText, from: oldUnit, to: newUnit)
-            catalogDoorSnapshot = [newDW, newDH]
-        } else {
-            doorWidthText = Self.convertedText(doorWidthText, from: oldUnit, to: newUnit)
-            doorHeightText = Self.convertedText(doorHeightText, from: oldUnit, to: newUnit)
-        }
-
-        inputUnit = newUnit
-    }
-
     private func save() {
-        let trimmedL = interiorLengthText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedW = interiorWidthText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedH = interiorHeightText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let parsedL = Self.parsePositive(trimmedL),
-              let parsedW = Self.parsePositive(trimmedW),
-              let parsedH = Self.parsePositive(trimmedH) else {
-            validationMessage = "Enter positive interior length, width, and height in \(inputUnit.title.lowercased())."
-            return
-        }
-
-        let interiorDimensions: ItemDimensions
-        let interiorProvenance: PackingDimensionProvenance
-        if let catalogInteriorDimensions,
-           let catalogInteriorSnapshot,
-           [trimmedL, trimmedW, trimmedH] == catalogInteriorSnapshot {
-            interiorDimensions = catalogInteriorDimensions
-            interiorProvenance = .catalog
-        } else {
-            let lengthInches = (catalogInteriorDimensions != nil && trimmedL == catalogInteriorSnapshot?[0])
-                ? catalogInteriorDimensions!.lengthInches
-                : inputUnit.meters(from: parsedL) / 0.0254
-            let widthInches = (catalogInteriorDimensions != nil && trimmedW == catalogInteriorSnapshot?[1])
-                ? catalogInteriorDimensions!.widthInches
-                : inputUnit.meters(from: parsedW) / 0.0254
-            let heightInches = (catalogInteriorDimensions != nil && trimmedH == catalogInteriorSnapshot?[2])
-                ? catalogInteriorDimensions!.heightInches
-                : inputUnit.meters(from: parsedH) / 0.0254
-            guard lengthInches <= ManualEntryDraft.maximumDimensionInches,
-                  widthInches <= ManualEntryDraft.maximumDimensionInches,
-                  heightInches <= ManualEntryDraft.maximumDimensionInches,
-                  let dimensions = try? ItemDimensions(
-                      lengthInches: lengthInches,
-                      widthInches: widthInches,
-                      heightInches: heightInches
-                  ) else {
-                validationMessage = "Enter interior dimensions within 40 ft (480 in)."
-                return
-            }
-            interiorDimensions = dimensions
-            interiorProvenance = .measured
-        }
-
-        let rearDoorOpening: DoorOpening?
-        let doorProvenance: PackingDimensionProvenance
-        if doorMeasured {
-            let trimmedDW = doorWidthText.trimmingCharacters(in: .whitespacesAndNewlines)
-            let trimmedDH = doorHeightText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let parsedDW = Self.parsePositive(trimmedDW),
-                  let parsedDH = Self.parsePositive(trimmedDH) else {
-                validationMessage = "Enter positive rear-door width and height, or turn off Rear door opening measured."
-                return
-            }
-            if let catalogDoorOpening,
-               let catalogDoorSnapshot,
-               [trimmedDW, trimmedDH] == catalogDoorSnapshot {
-                rearDoorOpening = catalogDoorOpening
-                doorProvenance = .catalog
+        do {
+            let spec = try draft.validatedSpec()
+            if appModel.setAssignedVehicle(spec) {
+                dismiss()
             } else {
-                let doorWidthInches = (catalogDoorOpening != nil && trimmedDW == catalogDoorSnapshot?[0])
-                    ? catalogDoorOpening!.widthInches
-                    : inputUnit.meters(from: parsedDW) / 0.0254
-                let doorHeightInches = (catalogDoorOpening != nil && trimmedDH == catalogDoorSnapshot?[1])
-                    ? catalogDoorOpening!.heightInches
-                    : inputUnit.meters(from: parsedDH) / 0.0254
-                guard doorWidthInches <= ManualEntryDraft.maximumDimensionInches,
-                      doorHeightInches <= ManualEntryDraft.maximumDimensionInches,
-                      let door = try? DoorOpening(
-                          widthInches: doorWidthInches,
-                          heightInches: doorHeightInches
-                      ) else {
-                    validationMessage = "Enter rear-door dimensions within 40 ft (480 in)."
-                    return
-                }
-                rearDoorOpening = door
-                doorProvenance = .measured
+                validationMessage = appModel.bannerMessage ?? "Could not save assigned vehicle."
+                appModel.bannerMessage = nil
             }
-        } else {
-            rearDoorOpening = nil
-            doorProvenance = .unmeasured
+        } catch {
+            validationMessage = error.localizedDescription
         }
-
-        let spec = AssignedVehicleSpec(
-            name: name,
-            interiorDimensions: interiorDimensions,
-            rearDoorOpening: rearDoorOpening,
-            interiorProvenance: interiorProvenance,
-            doorProvenance: doorProvenance,
-            catalogCargoVolumeCubicFeet: interiorProvenance == .catalog ? catalogCargoVolumeCubicFeet : nil
-        )
-        if appModel.setAssignedVehicle(spec) {
-            dismiss()
-        } else {
-            validationMessage = appModel.bannerMessage ?? "Could not save assigned vehicle."
-            appModel.bannerMessage = nil
-        }
-    }
-
-    private static func formatInches(_ inches: Double, unit: MeasurementInputUnit) -> String {
-        let meters = inches * 0.0254
-        return String(format: "%.15g", locale: Locale(identifier: "en_US_POSIX"), unit.value(fromMeters: meters))
-    }
-
-    private static func parsePositive(_ text: String) -> Double? {
-        guard let value = Double(text.replacingOccurrences(of: ",", with: ".")),
-              value.isFinite,
-              value > 0 else {
-            return nil
-        }
-        return value
-    }
-
-    private static func convertedText(
-        _ text: String,
-        from unit: MeasurementInputUnit,
-        to destination: MeasurementInputUnit
-    ) -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard unit != destination,
-              let value = Double(trimmed.replacingOccurrences(of: ",", with: ".")),
-              value.isFinite else {
-            return text
-        }
-        let converted = unit.converted(value: value, to: destination)
-        guard converted.isFinite else { return text }
-        return String(format: "%.15g", locale: Locale(identifier: "en_US_POSIX"), converted)
     }
 }
