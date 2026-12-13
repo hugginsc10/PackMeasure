@@ -946,6 +946,34 @@ struct MeasurementEstimatorTests {
     }
 
     @Test
+    func repeatedThirdPoseCannotBorrowElevationFromTheOtherView() {
+        let first = angleCapture(position: [0, 1.10, 1])
+        let second = angleCapture(position: [1, 1.35, 0])
+        let nearSecond = angleCapture(position: [0.98, 1.36, 0.02])
+        let raisedSecond = angleCapture(position: [1, 1.60, 0])
+
+        for retained in [[first, second], [second, first]] {
+            var workflow = MultiAngleMeasurementWorkflow()
+            workflow.record(retained[0])
+            workflow.record(retained[1])
+            for repeated in [first, second, nearSecond] {
+                #expect(
+                    workflow.record(repeated)
+                        == .needsAnotherAngle(reason: .elevationTooSimilar, acceptedCount: 2)
+                )
+                #expect(workflow.captures == retained)
+            }
+
+            guard case .accepted(let estimate) = workflow.record(raisedSecond) else {
+                Issue.record("A real height change near one saved view must remain retryable")
+                continue
+            }
+            #expect(workflow.captures == retained + [raisedSecond])
+            #expect(estimate.comparisonAgreementCount == 2)
+        }
+    }
+
+    @Test
     func twoDistinctViewsThatDisagreeRequestAThirdAngle() {
         var workflow = MultiAngleMeasurementWorkflow()
         let first = angleCapture(position: SIMD3<Float>(0, 0, 1))

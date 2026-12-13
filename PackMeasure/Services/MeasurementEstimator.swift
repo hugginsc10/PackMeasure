@@ -652,17 +652,12 @@ struct MultiAngleMeasurementWorkflow: Equatable, Sendable {
     private mutating func recordUnresolved(
         _ capture: MeasurementAngleCapture
     ) -> MultiAngleMeasurementProgress {
-        // Every comparison angle must add one complete horizontal viewpoint:
-        // both the baseline and heading thresholds must pass against the same
-        // retained capture. With one saved angle this preserves the strict
-        // second-angle rule. With two saved angles, the elevated final photo
-        // may resemble one prior view as long as it is fully distinct from the
-        // other; requiring it to differ from both created a physical retry loop
-        // without adding a new measurement-quality guarantee.
-        let addsHorizontalViewpoint = captures.isEmpty || captures.contains {
-            viewpointPolicy.validate(capture, against: $0) == .distinct
+        // Baseline and heading must both differ from at least one saved
+        // viewpoint. A height change alone cannot establish an independent pair.
+        let similarViews = captures.filter {
+            viewpointPolicy.validate(capture, against: $0) == .tooSimilar
         }
-        guard addsHorizontalViewpoint else {
+        guard captures.isEmpty || similarViews.count < captures.count else {
             progress = .needsAnotherAngle(
                 reason: .viewpointTooSimilar,
                 acceptedCount: captures.count
@@ -670,15 +665,14 @@ struct MultiAngleMeasurementWorkflow: Equatable, Sendable {
             return progress
         }
 
-        // Keep the first two horizontally independent views even when their
-        // heights match so the UI can show their measurements. The required
-        // third photo must introduce camera-height diversity; rejecting it
-        // before append leaves the workflow retryable instead of exhausting
-        // the three-capture consensus budget.
+        // A final photo near one saved view must change height relative to
+        // that view. Otherwise A/B/B could satisfy both checks against A.
+        // When horizontally distinct from both, either height can serve as
+        // the baseline. Reject before appending to leave the retry available.
         if captures.count == 2,
            !elevationDiversityPolicy.addsDiversity(
                capture,
-               comparedTo: captures
+               comparedTo: similarViews.isEmpty ? captures : similarViews
            ) {
             progress = .needsAnotherAngle(
                 reason: .elevationTooSimilar,
