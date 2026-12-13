@@ -4,7 +4,8 @@ import SwiftUI
 
 struct RoomMeasurementView: View {
     @Environment(AppPreferences.self) private var preferences
-    @State private var rooms: [MeasuredRoom] = []
+    @State private var rooms = RoomScanStore.LoadResult()
+    @State private var loadError: String?
     @State private var scanning = false
     @State private var deletingRoom: MeasuredRoom?
     @State private var errorMessage: String?
@@ -40,7 +41,9 @@ struct RoomMeasurementView: View {
                     Spacer()
                     Text("\(rooms.count)").font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
                 }
-                if rooms.isEmpty {
+                if loadError != nil || !rooms.failures.isEmpty {
+                    loadWarning
+                } else if rooms.isEmpty {
                     HStack(alignment: .top, spacing: 12) {
                         Image(systemName: "square.dashed").font(.title2).foregroundStyle(MeasureStyle.accent)
                         VStack(alignment: .leading, spacing: 5) {
@@ -93,16 +96,45 @@ struct RoomMeasurementView: View {
         } message: { room in
             Text("This permanently removes \"\(room.name)\" and any shelves saved with it.")
         }
-        .alert("Couldn’t load room scans", isPresented: Binding(
+        .alert("Couldn’t delete room", isPresented: Binding(
             get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } }
         )) {
             Button("OK") { errorMessage = nil }
         } message: { Text(errorMessage ?? "") }
     }
 
+    private var loadWarning: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(rooms.isEmpty ? "Couldn’t load saved rooms" : "Some saved rooms are unavailable",
+                  systemImage: "exclamationmark.triangle")
+                .font(.headline).foregroundStyle(.orange)
+            if let loadError {
+                Text(loadError).font(.footnote)
+            } else {
+                Text("PackMeasure left the original files unchanged. Retry when they’re available again.")
+                    .font(.subheadline)
+                DisclosureGroup("Unreadable files (\(rooms.failures.count))") {
+                    ForEach(rooms.failures, id: \.filename) { failure in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(failure.filename).font(.caption.monospaced())
+                            Text(failure.error.localizedDescription).font(.caption).foregroundStyle(.secondary)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            Button("Retry loading rooms", action: reload)
+                .accessibilityIdentifier("retry-room-load")
+        }.measurePanel()
+    }
+
     private func reload() {
-        do { rooms = try store.load() }
-        catch { errorMessage = error.localizedDescription }
+        do {
+            rooms = try store.load()
+            loadError = nil
+        } catch {
+            rooms = RoomScanStore.LoadResult()
+            loadError = error.localizedDescription
+        }
     }
 
     private func delete(_ room: MeasuredRoom) {

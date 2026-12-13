@@ -179,6 +179,21 @@ struct MeasuredRoom: Codable, Identifiable, Sendable {
 }
 
 struct RoomScanStore {
+    struct LoadFailure {
+        let filename: String
+        let error: Error
+    }
+
+    /// Expose readable rooms in date order alongside errors for individual files.
+    struct LoadResult: RandomAccessCollection {
+        fileprivate var rooms: [MeasuredRoom] = []
+        fileprivate(set) var failures: [LoadFailure] = []
+
+        var startIndex: Int { rooms.startIndex }
+        var endIndex: Int { rooms.endIndex }
+        subscript(index: Int) -> MeasuredRoom { rooms[index] }
+    }
+
     let directory: URL
 
     init(directory: URL = URL.applicationSupportDirectory
@@ -202,11 +217,26 @@ struct RoomScanStore {
         try FileManager.default.removeItem(at: url)
     }
 
-    func load() throws -> [MeasuredRoom] {
-        guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
-        return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            .filter { $0.pathExtension == "json" }
-            .map { try JSONDecoder().decode(MeasuredRoom.self, from: Data(contentsOf: $0)) }
-            .sorted { $0.date > $1.date }
+    func load() throws -> LoadResult {
+        var result = LoadResult()
+        let files: [URL]
+        do {
+            files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        } catch CocoaError.fileReadNoSuchFile {
+            return result // No rooms directory before the first save.
+        }
+
+        let decoder = JSONDecoder()
+        for url in files where url.pathExtension == "json" {
+            do {
+                let room = try decoder.decode(MeasuredRoom.self, from: Data(contentsOf: url))
+                result.rooms.append(room)
+            } catch {
+                result.failures.append(LoadFailure(filename: url.lastPathComponent, error: error))
+            }
+        }
+        result.rooms.sort { $0.date > $1.date }
+        result.failures.sort { $0.filename < $1.filename }
+        return result
     }
 }
