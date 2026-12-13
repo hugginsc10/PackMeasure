@@ -1778,6 +1778,101 @@ struct MeasurementEstimatorTests {
     }
 
     @Test
+    func firstHitDiagonalCannotPassTheDoorAndHigherViewsRecover() throws {
+        func capture(
+            _ yaw: Float, _ rise: Float, _ radius: Float = 1.5
+        ) throws -> MeasurementAngleCapture {
+            let view = try firstHitBoxView(yawDegrees: yaw, rise: rise, radius: radius)
+            return try measuredAngle(view.points, from: view.viewpoint)
+        }
+        let low = try [capture(35, 0.30), capture(145, 0.30), capture(310, 0.51, 2.30)]
+        var workflow = MultiAngleMeasurementWorkflow()
+        for angle in low {
+            #expect(workflow.record(angle) == .needsAnotherAngle(reason: .unclearShape, acceptedCount: 0))
+        }
+        #expect(workflow.captures.isEmpty)
+
+        // General items need not have flat faces, but switching modes must
+        // not allow contradictory world-space envelopes to corroborate.
+        var general = MultiAngleMeasurementWorkflow()
+        general.record(low[0], subject: .generalItem)
+        #expect(general.captures.count == 1)
+        for angle in low.dropFirst() {
+            #expect(
+                general.record(angle, subject: .generalItem)
+                    == .needsAnotherAngle(reason: .unclearShape, acceptedCount: 1)
+            )
+        }
+
+        let first = try capture(45, 1.10)
+        let second = try capture(135, 1.10)
+        workflow.record(first)
+        workflow.record(second)
+        #expect(workflow.captures.count == 2)
+        let retry = workflow.record(low[2])
+        guard case .needsAnotherAngle(.unclearShape, acceptedCount: 2) = retry else {
+            Issue.record("An unclear final photo must leave the good pair retryable")
+            return
+        }
+        #expect(workflow.captures.map(\.viewpoint) == [first.viewpoint, second.viewpoint])
+        guard case .accepted(let fit) = workflow.record(try capture(315, 1.35)) else {
+            Issue.record("Expected a reliable measurement after the higher retry")
+            return
+        }
+        #expect(fit.comparisonAgreementCount == 3)
+        #expect(abs(fit.lengthMeters - 0.6096) < 0.01)
+        #expect(abs(fit.widthMeters - 0.508) < 0.01)
+        #expect(abs(fit.heightMeters - 0.508) < 0.01)
+
+        let vehicle = try AssignedVehicleSpec(
+            name: "Tight cargo bay",
+            interiorDimensions: ItemDimensions(lengthInches: 100, widthInches: 50, heightInches: 50),
+            rearDoorOpening: DoorOpening(widthInches: 20, heightInches: 40)
+        )
+        let item = try PackingItem(
+            name: "Carton",
+            dimensions: ItemDimensions(
+                lengthInches: fit.lengthMeters / 0.0254,
+                widthInches: fit.widthMeters / 0.0254,
+                heightInches: fit.heightMeters / 0.0254
+            )
+        )
+        let result = PackingPlanner().evaluateAssignedVehicle(vehicle, carrying: [item])
+        #expect(!result.passesListedChecks)
+        #expect(result.rejections.contains { $0.constraint == .doorClearance(itemName: "Carton") })
+    }
+
+    @Test
+    func sharedSurfaceCheckAllowsSmallDriftAndSquareSymmetryButRejectsADisplacedFit() throws {
+        func capture(
+            _ position: SIMD3<Float>, yaw: Float, offset: Float
+        ) throws -> MeasurementAngleCapture {
+            let points = boxSurfacePoints(length: 0.50, width: 0.50, height: 0.40, yaw: yaw)
+                .map { $0 + SIMD3<Float>(offset, 0, 0) }
+            return try measuredAngle(
+                points, from: MeasurementCameraViewpoint(
+                    position: position, horizontalForward: [-position.x, -position.z]
+                )
+            )
+        }
+        let first = try capture([0, 1, 1], yaw: 0, offset: 0)
+        let second = try capture([1, 1, 0], yaw: .pi / 2, offset: 0.02)
+        let displaced = try capture([0, 1.25, -1], yaw: .pi, offset: 0.25)
+        let retry = try capture([0, 1.25, -1], yaw: .pi, offset: -0.01)
+        var workflow = MultiAngleMeasurementWorkflow()
+        workflow.record(first)
+        workflow.record(second)
+        guard case .needsAnotherAngle(.unclearShape, acceptedCount: 2) = workflow.record(displaced) else {
+            Issue.record("Equal dimensions cannot validate surfaces in incompatible locations")
+            return
+        }
+        guard case .accepted = workflow.record(retry) else {
+            Issue.record("Small registration errors and equivalent yaw must remain valid")
+            return
+        }
+    }
+
+    @Test
     func obliqueFirstHitsDistinguishABoxTopFromAWallFloorCorner() throws {
         let estimator = GravityAlignedBoundingBoxEstimator()
         for rise: Float in [0.52, 0.70, 0.90] {
@@ -1820,6 +1915,19 @@ struct MeasurementEstimatorTests {
         )
 
         #expect(measurement.frameCount == 1)
+    }
+
+    private func measuredAngle(
+        _ points: [SIMD3<Float>],
+        from viewpoint: MeasurementCameraViewpoint
+    ) throws -> MeasurementAngleCapture {
+        let outcome = MeasurementEstimator.captureEvidenceOutcome(from: points, frameCount: 1)
+        let evidence: MeasurementCaptureEvidence? = if case .success(let value) = outcome {
+            value
+        } else {
+            nil
+        }
+        return MeasurementAngleCapture(evidence: try #require(evidence), viewpoint: viewpoint)
     }
 
     /// Opaque 24 × 20 × 20 inch carton. Intersect each camera ray with the

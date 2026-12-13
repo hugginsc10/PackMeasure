@@ -700,7 +700,7 @@ struct ScannerSheetView: View {
             }
 
             let acceptedCount = measurementWorkflow.captures.count
-            let progress = measurementWorkflow.record(capture)
+            let progress = measurementWorkflow.record(capture, subject: measurementSubject)
             if measurementWorkflow.captures.count == acceptedCount + 1 {
                 capturedAngleRecords.append(recordedCapture)
             }
@@ -806,7 +806,7 @@ struct ScannerSheetView: View {
 
             var candidateWorkflow = measurementWorkflow
             let acceptedCount = candidateWorkflow.captures.count
-            let progress = candidateWorkflow.record(capture)
+            let progress = candidateWorkflow.record(capture, subject: measurementSubject)
             let admittedAngle = candidateWorkflow.captures.count == acceptedCount + 1
             var candidateSeriesReference = seriesTargetReference
             if admittedAngle {
@@ -2119,12 +2119,13 @@ enum ScannerCapturePolicy {
             }
             switch measurementProgress {
             case .needsAnotherAngle(let reason, let acceptedCount):
-                return .needsAnotherAngle(
-                    ScannerGuidanceCopy.additionalAngleMessage(
-                        for: reason,
-                        acceptedAngleCount: acceptedCount
-                    )
+                let message = ScannerGuidanceCopy.additionalAngleMessage(
+                    for: reason,
+                    acceptedAngleCount: acceptedCount
                 )
+                // A rejected first photo has no captured-angle list on which
+                // to show the next-step message. Use the retry panel instead.
+                return reason == .unclearShape ? .retryRequired(message) : .needsAnotherAngle(message)
             case .inconsistent(let failure):
                 return .retryRequired(
                     ScannerGuidanceCopy.consensusFailureMessage(for: failure)
@@ -2188,6 +2189,8 @@ enum ScannerGuidanceCopy {
             "Change camera height for the final photo. Raise or lower the phone and move around the item."
         case .dimensionsDisagree:
             "The first two angles differed. Take one final photo from another side with the phone higher or lower."
+        case .unclearShape:
+            "We couldn't confirm the shape. Keep the item still and retake this photo from higher up so more of the top is visible."
         }
     }
 

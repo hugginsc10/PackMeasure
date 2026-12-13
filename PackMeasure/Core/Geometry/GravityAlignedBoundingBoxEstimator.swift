@@ -129,10 +129,18 @@ struct GravityAlignedBoundingBoxEstimator: Sendable {
             maximumScore: recoveredGroundPlane ? 0.79 : 1
         )
 
+        // The voxel centroids are in deterministic spatial order. Sample
+        // across the final fit, including any ground recovery, so neither raw
+        // cloud storage nor rejected background points carry into later views.
+        let sampleCount = min(256, measurementPoints.count)
+        let surfaceSamples = (0..<sampleCount).map {
+            measurementPoints[$0 * measurementPoints.count / sampleCount]
+        }
         return GravityAlignedBoundingBoxEstimate(
             dimensions: dimensions,
             center: center,
             yawRadians: Float(normalizeHalfTurn(axes.yaw)),
+            surfaceSamples: surfaceSamples,
             confidence: confidence,
             diagnostics: GeometryDiagnostics(
                 inputPointCount: points.count,

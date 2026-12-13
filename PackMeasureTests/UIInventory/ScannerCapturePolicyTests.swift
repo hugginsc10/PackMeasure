@@ -70,6 +70,29 @@ struct ScannerCapturePolicyTests {
     }
 
     @Test
+    func unclearShapeShowsAHigherViewRetryEvenBeforeTheFirstSavedPhoto() {
+        for count in 0...2 {
+            let progress = MultiAngleMeasurementProgress.needsAnotherAngle(
+                reason: .unclearShape, acceptedCount: count
+            )
+            let state = ScannerCapturePolicy.reviewState(
+                phase: .measured, estimate: nil, measurementProgress: progress
+            )
+            guard case .retryRequired(let message) = state else {
+                Issue.record("An unsupported shape must show a visible retry")
+                continue
+            }
+            #expect(!state.canSave)
+            #expect(message.localizedCaseInsensitiveContains("higher"))
+            #expect(message.localizedCaseInsensitiveContains("top"))
+            let retry = ScannerRetryPresentation.presentation(
+                capturedAngleCount: count, measurementProgress: progress
+            )
+            #expect(!retry.discardsAcceptedAngles)
+        }
+    }
+
+    @Test
     func finalAngleGuidanceRequiresAHeightChange() {
         let agreeingPairCopy = ScannerGuidanceCopy.additionalAngleMessage(
             for: .thirdAngleRequired,

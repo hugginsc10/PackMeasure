@@ -79,6 +79,8 @@ struct GravityAlignedBoundingBoxEstimate: Equatable, Sendable {
     let dimensions: GeometryDimensions
     let center: SIMD3<Float>
     let yawRadians: Float
+    /// Bounded, world-space sample of the final inliers for comparing views.
+    let surfaceSamples: [SIMD3<Float>]
     let confidence: GeometryMeasurementConfidence
     let diagnostics: GeometryDiagnostics
 }
