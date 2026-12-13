@@ -24,6 +24,33 @@ final class RoomShelfMeasurementTests: XCTestCase {
         var reversed = points; reversed.swapAt(1,2)
         XCTAssertEqual(try ShelfGeometry(points: reversed, selectedTop: seed).depth, 0.4, accuracy: 0.0001)
     }
+    func testFrontAndUpperPointsMustStayWithinThreeCentimetersOfRotatedBay() throws {
+        let rotation = simd_quatf(angle: 0.83, axis: [0, 1, 0])
+        let offset = SIMD3<Float>(3, -2, 4)
+        let locked = rotation.act(seed) + offset
+
+        for reversed in [false, true] {
+            for end: Float in [0, 1] {
+                let outward: Float = end == 0 ? -1 : 1
+                var taps = points
+                if reversed { taps.swapAt(1, 2) }
+                taps[3].x = end + outward * 0.029
+                taps[4].x = taps[3].x
+                let nearEdge = taps.map { rotation.act($0) + offset }
+                let geometry = try ShelfGeometry(points: nearEdge, selectedTop: locked)
+                XCTAssertEqual(geometry.depth, 0.4, accuracy: 0.0001)
+                XCTAssertEqual(try XCTUnwrap(geometry.clearance), 0.5, accuracy: 0.0001)
+
+                for point in [3, 4] {
+                    var outside = taps
+                    outside[point].x = end + outward * 0.031
+                    let rotated = outside.map { rotation.act($0) + offset }
+                    XCTAssertThrowsError(try ShelfGeometry(points: rotated, selectedTop: locked))
+                }
+            }
+        }
+    }
+
     func testSelectedBoxTopOrAdjacentSurfaceDoesNotMatchShelfGeometry() {
         XCTAssertThrowsError(try ShelfGeometry(points: points, selectedTop: seed + [0,0.2,0]))
         XCTAssertThrowsError(try ShelfGeometry(points: points, selectedTop: seed + [2,0,0]))
@@ -307,6 +334,36 @@ final class RoomShelfMeasurementTests: XCTestCase {
         XCTAssertEqual(state.points.count,5)
         XCTAssertEqual(state.result?.depth,0.4)
     }
+    func testNeighboringBayDoesNotAdvanceCaptureOrSupplyDepthAndHeadroom() throws {
+        let state = ShelfScanState()
+        capture(state, [0.5, 1.2, 0.2])
+        capture(state, [0.5, 0, 0.4])
+        capture(state, [0, 1.2, 0])
+        capture(state, [1, 1.2, 0])
+        let backEdge = state.points
+        capture(state, [1.6, 1.2, 0.8])
+        XCTAssertEqual(state.points, backEdge)
+        XCTAssertNotNil(state.error)
+        XCTAssertNil(state.result)
+
+        capture(state, [0.98, 1.2, 0.4])
+        let validFront = state.points
+        capture(state, [1.08, 1.7, 0.4]) // Within 15 cm of the front, but over the next bay.
+        XCTAssertEqual(state.points, validFront)
+        XCTAssertNotNil(state.error)
+        XCTAssertNil(state.result)
+
+        capture(state, [0.98, 1.7, 0.4])
+        let result = try XCTUnwrap(state.result)
+        XCTAssertNil(state.error)
+        let shelf = try RoomShelfMeasurement(
+            name: "Bay", usableWidth: result.width, depth: result.depth,
+            heightAboveFloor: result.height, clearanceAbove: result.clearance, source: .lidar,
+            intendedBin: ShelfBinSpec(width: 0.35, depth: 0.65, height: 0.30)
+        )
+        XCTAssertEqual(shelf.binFitEvaluation()?.status, .exceedsShelfEnvelope)
+    }
+
     func testWallBehindWireGapCannotLockAsHorizontalShelfTop() {
         let state = ShelfScanState(); capture(state,[0,1,0],horizontal:false)
         XCTAssertNil(state.selectedTop); XCTAssertNotNil(state.error)
