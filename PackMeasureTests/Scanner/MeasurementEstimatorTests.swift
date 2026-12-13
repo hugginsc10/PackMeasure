@@ -1778,6 +1778,35 @@ struct MeasurementEstimatorTests {
     }
 
     @Test
+    func obliqueFirstHitsDistinguishABoxTopFromAWallFloorCorner() throws {
+        let estimator = GravityAlignedBoundingBoxEstimator()
+        for rise: Float in [0.52, 0.70, 0.90] {
+            let view = try firstHitBoxView(yawDegrees: 45, rise: rise)
+            let fit = try estimator.estimate(points: view.points)
+            #expect(abs(fit.dimensions.lengthMeters - 0.6096) < 0.01)
+            #expect(abs(fit.dimensions.widthMeters - 0.508) < 0.01)
+            #expect(abs(fit.dimensions.heightMeters - 0.508) < 0.01)
+
+            // Keep the same two vertical faces, footprint and sampling
+            // density, but move the horizontal return to the floor.
+            let corner = view.points.map { SIMD3<Float>($0.x, -$0.y, $0.z) }
+            #expect(throws: BoundingBoxEstimationError.groundPlaneContamination) {
+                try estimator.estimate(points: corner)
+            }
+        }
+    }
+
+    @Test
+    func grazingViewsWithoutFloorEvidenceRequestMoreOfTheTop() throws {
+        let expected = MeasurementCaptureEvidenceOutcome.failure(.geometry(.insufficientTopCoverage))
+        for rise: Float in [0.27, 0.30, 0.36] {
+            let view = try firstHitBoxView(yawDegrees: 45, rise: rise)
+            let result = MeasurementEstimator.captureEvidenceOutcome(from: view.points, frameCount: 1)
+            #expect(result == expected)
+        }
+    }
+
+    @Test
     func acceptsOneContributingDepthFrameForPhotoCapture() throws {
         let points = boxSurfacePoints(
             length: 0.8,
@@ -1791,6 +1820,63 @@ struct MeasurementEstimatorTests {
         )
 
         #expect(measurement.frameCount == 1)
+    }
+
+    /// Opaque 24 × 20 × 20 inch carton. Intersect each camera ray with the
+    /// three axis slabs and supply only the entry depth, never a hidden face.
+    private func firstHitBoxView(
+        yawDegrees: Float,
+        rise: Float,
+        radius: Float = 1.5
+    ) throws -> (points: [SIMD3<Float>], viewpoint: MeasurementCameraViewpoint) {
+        let halfExtents = SIMD3<Float>(0.3048, 0.254, 0.254)
+        let yaw = yawDegrees * Float.pi / 180
+        let eye = SIMD3<Float>(radius * cos(yaw), rise, radius * sin(yaw))
+        let forward = simd_normalize(-eye)
+        let side = simd_normalize(simd_cross(forward, [0, 1, 0]))
+        let up = simd_cross(side, forward)
+        let width = 256, height = 192
+        let focalLength: Float = 210
+        let cx = Float(width) / 2, cy = Float(height) / 2
+        var depths = [Float](repeating: 0, count: width * height)
+        var labels = [UInt32](repeating: 0, count: depths.count)
+        for y in 0..<height {
+            for x in 0..<width {
+                let ray = forward - up * ((Float(x) + 0.5 - cx) / focalLength)
+                    - side * ((Float(y) + 0.5 - cy) / focalLength)
+                let a = (-halfExtents - eye) / ray
+                let b = (halfExtents - eye) / ray
+                let entry = simd_reduce_max(simd_min(a, b))
+                let exit = simd_reduce_min(simd_max(a, b))
+                guard entry > 0, entry <= exit else { continue }
+                depths[y * width + x] = entry
+                labels[y * width + x] = 1
+            }
+        }
+
+        let camera = simd_float4x4(columns: (
+            SIMD4<Float>(-up, 0), SIMD4<Float>(side, 0),
+            SIMD4<Float>(-forward, 0), SIMD4<Float>(eye, 1)
+        ))
+        let calibration = PhotoCameraCalibration(
+            imageWidth: width, imageHeight: height,
+            intrinsics: simd_float3x3(columns: (
+                [focalLength, 0, 0], [0, focalLength, 0], [cx, cy, 1]
+            )),
+            cameraTransform: camera
+        )
+        var measurement = PhotoObjectMeasurement()
+        measurement.policy.protectedEdgeMarginPixels = 3
+        let cloud = try measurement.makePointCloud(
+            labelMask: PhotoInstanceLabelMask(width: width, height: height, labels: labels),
+            depthGrid: DepthGrid(
+                width: width, height: height, depths: depths,
+                confidences: [UInt8](repeating: 2, count: depths.count)
+            ),
+            calibration: calibration,
+            prompt: .target(normalizedImagePoint: [0.5, 0.5])
+        )
+        return (cloud.worldPoints, MeasurementCameraViewpoint(cameraTransform: camera))
     }
 
     private func angleCapture(
